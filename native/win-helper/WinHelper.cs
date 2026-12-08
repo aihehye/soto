@@ -26,6 +26,7 @@ namespace WisperFlowHelper
         private static readonly HashSet<int> PressedVks = new HashSet<int>();
         private static readonly HashSet<int> SwallowedTriggerVks = new HashSet<int>();
         private static readonly object ShortcutLock = new object();
+        private static readonly Predicate<int> IsKeyDown = vk => (NativeMethods.GetAsyncKeyState(vk) & 0x8000) != 0;
 
         private static ParsedShortcut _ptt = ParsedShortcut.Parse("Ctrl+Win");
         private static ParsedShortcut _handsFree = ParsedShortcut.Parse("Ctrl+Win+Space");
@@ -337,130 +338,153 @@ namespace WisperFlowHelper
         {
             if (nCode >= 0)
             {
+                int msg = wParam.ToInt32();
+                bool isDown = msg == NativeMethods.WM_KEYDOWN || msg == NativeMethods.WM_SYSKEYDOWN;
+                bool isUp = msg == NativeMethods.WM_KEYUP || msg == NativeMethods.WM_SYSKEYUP;
                 var hook = Marshal.PtrToStructure<NativeMethods.KBDLLHOOKSTRUCT>(lParam);
                 bool isInjected = (hook.flags & NativeMethods.LLKHF_INJECTED) != 0;
-                if (!isInjected)
+                if ((isDown || isUp) && ProcessKeyboardEvent((int)hook.vkCode, isDown, isInjected, IsKeyDown))
                 {
-                    int msg = wParam.ToInt32();
-                    bool isDown = msg == NativeMethods.WM_KEYDOWN || msg == NativeMethods.WM_SYSKEYDOWN;
-                    bool isUp = msg == NativeMethods.WM_KEYUP || msg == NativeMethods.WM_SYSKEYUP;
-                    int vk = (int)hook.vkCode;
-
-                    bool swallow = false;
-
-                    lock (ShortcutLock)
-                    {
-                        if (isDown)
-                        {
-                            bool newlyPressed = PressedVks.Add(vk);
-
-                            if (_captureMode)
-                            {
-                                CaptureSeenVks.Add(vk);
-                                if (!IsModifierVk(vk))
-                                {
-                                    string label = FormatShortcutFromVks(PressedVks);
-                                    Emit(new Dictionary<string, object> { { "event", "captured" }, { "shortcut", label } });
-                                    _captureMode = false;
-                                    CaptureSeenVks.Clear();
-                                }
-                            }
-                            else
-                            {
-                                // Suppress CapsLock toggle when bound as PTT standalone
-                                if (_ptt.IsStandaloneCapsLock && vk == NativeMethods.VK_CAPITAL && PressedVks.Count == 1)
-                                {
-                                    swallow = true;
-                                }
-                                if (SwallowedTriggerVks.Contains(vk))
-                                {
-                                    swallow = true;
-                                }
-
-                                if (newlyPressed)
-                                {
-                                    if (_cancel != null && _cancel.MatchesExact(PressedVks))
-                                    {
-                                        Emit(new Dictionary<string, object> { { "event", "cancel-pressed" } });
-                                    }
-                                    if (_pasteLast != null && _pasteLast.MatchesExact(PressedVks))
-                                    {
-                                        if (!IsModifierVk(vk)) { swallow = true; SwallowedTriggerVks.Add(vk); }
-                                        Emit(new Dictionary<string, object> { { "event", "paste-last-pressed" } });
-                                    }
-                                    if (_copyLast != null && _copyLast.MatchesExact(PressedVks))
-                                    {
-                                        if (!IsModifierVk(vk)) { swallow = true; SwallowedTriggerVks.Add(vk); }
-                                        Emit(new Dictionary<string, object> { { "event", "copy-last-pressed" } });
-                                    }
-
-                                    // Check handsFree before OtherShortcut so Ctrl+Win+Space transitions cleanly
-                                    if (_handsFree != null && _handsFree.MatchesExact(PressedVks))
-                                    {
-                                        if (!IsModifierVk(vk)) { swallow = true; SwallowedTriggerVks.Add(vk); }
-                                        if (_pttActive) _pttSwallowedToHandsFree = true;
-                                        _pttActive = false;
-                                        Emit(new Dictionary<string, object> { { "event", "hands-free-pressed" } });
-                                    }
-                                    else if (_ptt != null && _ptt.MatchesActive(PressedVks) && !_pttActive && !_pttSwallowedToHandsFree)
-                                    {
-                                        _pttActive = true;
-                                        Emit(new Dictionary<string, object> { { "event", "ptt-down" } });
-                                    }
-                                    else if (_pttActive && !IsPartOfShortcut(vk, _ptt) && !IsModifierVk(vk))
-                                    {
-                                        // User pressed another key while holding PTT (e.g. Ctrl+Win+D or arrows)
-                                        _pttActive = false;
-                                        Emit(new Dictionary<string, object> { { "event", "ptt-other-key" }, { "vk", vk } });
-                                    }
-                                }
-                            }
-                        }
-                        else if (isUp)
-                        {
-                            if (_captureMode && CaptureSeenVks.Count > 0 && CaptureSeenVks.All(IsModifierVk) && PressedVks.Count == CaptureSeenVks.Count)
-                            {
-                                // Modifier-only shortcut finished on first release (e.g. Ctrl+Win)
-                                string label = FormatShortcutFromVks(CaptureSeenVks);
-                                if (!string.IsNullOrEmpty(label))
-                                {
-                                    Emit(new Dictionary<string, object> { { "event", "captured" }, { "shortcut", label } });
-                                    _captureMode = false;
-                                    CaptureSeenVks.Clear();
-                                }
-                            }
-
-                            if (_ptt.IsStandaloneCapsLock && vk == NativeMethods.VK_CAPITAL)
-                            {
-                                swallow = true;
-                            }
-                            if (SwallowedTriggerVks.Remove(vk))
-                            {
-                                swallow = true;
-                            }
-
-                            PressedVks.Remove(vk);
-
-                            if (_pttActive && (_ptt == null || !_ptt.MatchesActive(PressedVks)))
-                            {
-                                _pttActive = false;
-                                Emit(new Dictionary<string, object> { { "event", "ptt-up" } });
-                            }
-
-                            if (PressedVks.Count == 0)
-                            {
-                                _pttSwallowedToHandsFree = false;
-                            }
-                        }
-                    }
-
-                    if (swallow)
-                    {
-                        return (IntPtr)1;
-                    }
+                    return (IntPtr)1;
                 }
             }
             return NativeMethods.CallNextHookEx(_kbHook, nCode, wParam, lParam);
+        }
+
+        internal static bool ProcessKeyboardEvent(int vk, bool isDown, bool isInjected, Predicate<int> isKeyDown)
+        {
+            if (isInjected) return false;
+
+            bool swallow = false;
+
+            lock (ShortcutLock)
+            {
+                DiscardReleasedModifiers(vk, isKeyDown);
+                if (isDown)
+                {
+                    bool newlyPressed = PressedVks.Add(vk);
+
+                    if (_captureMode)
+                    {
+                        CaptureSeenVks.Add(vk);
+                        if (!IsModifierVk(vk))
+                        {
+                            string label = FormatShortcutFromVks(PressedVks);
+                            Emit(new Dictionary<string, object> { { "event", "captured" }, { "shortcut", label } });
+                            _captureMode = false;
+                            CaptureSeenVks.Clear();
+                        }
+                    }
+                    else
+                    {
+                        // Suppress CapsLock toggle when bound as PTT standalone
+                        if (_ptt.IsStandaloneCapsLock && vk == NativeMethods.VK_CAPITAL && PressedVks.Count == 1)
+                        {
+                            swallow = true;
+                        }
+                        if (SwallowedTriggerVks.Contains(vk))
+                        {
+                            swallow = true;
+                        }
+
+                        if (newlyPressed)
+                        {
+                            if (_cancel != null && _cancel.MatchesExact(PressedVks))
+                            {
+                                Emit(new Dictionary<string, object> { { "event", "cancel-pressed" } });
+                            }
+                            if (_pasteLast != null && _pasteLast.MatchesExact(PressedVks))
+                            {
+                                if (!IsModifierVk(vk)) { swallow = true; SwallowedTriggerVks.Add(vk); }
+                                Emit(new Dictionary<string, object> { { "event", "paste-last-pressed" } });
+                            }
+                            if (_copyLast != null && _copyLast.MatchesExact(PressedVks))
+                            {
+                                if (!IsModifierVk(vk)) { swallow = true; SwallowedTriggerVks.Add(vk); }
+                                Emit(new Dictionary<string, object> { { "event", "copy-last-pressed" } });
+                            }
+
+                            // Check handsFree before OtherShortcut so Ctrl+Win+Space transitions cleanly
+                            if (_handsFree != null && _handsFree.MatchesExact(PressedVks))
+                            {
+                                if (!IsModifierVk(vk)) { swallow = true; SwallowedTriggerVks.Add(vk); }
+                                if (_pttActive) _pttSwallowedToHandsFree = true;
+                                _pttActive = false;
+                                Emit(new Dictionary<string, object> { { "event", "hands-free-pressed" } });
+                            }
+                        else if (_ptt != null && _ptt.ContainsVk(vk) && _ptt.MatchesActive(PressedVks) && !_pttActive && !_pttSwallowedToHandsFree)
+                            {
+                                _pttActive = true;
+                                Emit(new Dictionary<string, object> { { "event", "ptt-down" } });
+                            }
+                            else if (_pttActive && !IsPartOfShortcut(vk, _ptt) && !IsModifierVk(vk))
+                            {
+                                // User pressed another key while holding PTT (e.g. Ctrl+Win+D or arrows)
+                                _pttActive = false;
+                                Emit(new Dictionary<string, object> { { "event", "ptt-other-key" }, { "vk", vk } });
+                            }
+                        }
+                    }
+                }
+                else
+                {
+                    if (_captureMode && CaptureSeenVks.Count > 0 && CaptureSeenVks.All(IsModifierVk) && PressedVks.Count == CaptureSeenVks.Count)
+                    {
+                        // Modifier-only shortcut finished on first release (e.g. Ctrl+Win)
+                        string label = FormatShortcutFromVks(CaptureSeenVks);
+                        if (!string.IsNullOrEmpty(label))
+                        {
+                            Emit(new Dictionary<string, object> { { "event", "captured" }, { "shortcut", label } });
+                            _captureMode = false;
+                            CaptureSeenVks.Clear();
+                        }
+                    }
+
+                    if (_ptt.IsStandaloneCapsLock && vk == NativeMethods.VK_CAPITAL)
+                    {
+                        swallow = true;
+                    }
+                    if (SwallowedTriggerVks.Remove(vk))
+                    {
+                        swallow = true;
+                    }
+
+                    PressedVks.Remove(vk);
+
+                    if (_pttActive && (_ptt == null || !_ptt.MatchesActive(PressedVks)))
+                    {
+                        _pttActive = false;
+                        Emit(new Dictionary<string, object> { { "event", "ptt-up" } });
+                    }
+
+                    if (PressedVks.Count == 0)
+                    {
+                        _pttSwallowedToHandsFree = false;
+                    }
+                }
+            }
+
+            return swallow;
+        }
+
+        private static void DiscardReleasedModifiers(int eventVk, Predicate<int> isKeyDown)
+        {
+            // Windows updates the event key's async state after the keyboard hook returns.
+            // Trust this event for that key. Only remove cached modifiers; injected downs never add them.
+            int removed = PressedVks.RemoveWhere(vk =>
+            {
+                if (vk == eventVk || !IsModifierVk(vk) || isKeyDown(vk)) return false;
+                CaptureSeenVks.Remove(vk);
+                return true;
+            });
+            if (removed == 0) return;
+
+            if (_pttActive && !_ptt.MatchesActive(PressedVks))
+            {
+                _pttActive = false;
+                Emit(new Dictionary<string, object> { { "event", "ptt-other-key" } });
+            }
+            if (PressedVks.Count == 0) _pttSwallowedToHandsFree = false;
         }
 
         private static IntPtr MouseHookCallback(int nCode, IntPtr wParam, IntPtr lParam)
@@ -491,6 +515,7 @@ namespace WisperFlowHelper
                 {
                     lock (ShortcutLock)
                     {
+                        DiscardReleasedModifiers(vk, IsKeyDown);
                         if (isDown)
                         {
                             PressedVks.Add(vk);
@@ -507,7 +532,7 @@ namespace WisperFlowHelper
                                 {
                                     Emit(new Dictionary<string, object> { { "event", "hands-free-pressed" } });
                                 }
-                                else if (_ptt != null && _ptt.MatchesActive(PressedVks) && !_pttActive)
+                                else if (_ptt != null && _ptt.ContainsVk(vk) && _ptt.MatchesActive(PressedVks) && !_pttActive && !_pttSwallowedToHandsFree)
                                 {
                                     _pttActive = true;
                                     Emit(new Dictionary<string, object> { { "event", "ptt-down" } });

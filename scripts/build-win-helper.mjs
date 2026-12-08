@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -21,30 +22,40 @@ if (!csc) {
 }
 
 const src = path.join(root, 'native', 'win-helper', 'WinHelper.cs');
-const out = path.join(root, 'native', 'win-helper', 'wisper-win-helper.exe');
+const testDir = process.argv.includes('--test') ? fs.mkdtempSync(path.join(os.tmpdir(), 'wisper-hotkeys-')) : null;
+const out = path.join(testDir ?? path.dirname(src), 'wisper-win-helper.exe');
 
 const cscDir = path.dirname(csc);
 const wpfDir = path.join(cscDir, 'WPF');
 
-console.log('Compiling WinHelper.cs via', csc);
-execFileSync(
-  csc,
-  [
-    '/nologo',
-    '/target:exe',
-    '/platform:x64',
-    '/optimize+',
-    `/out:${out}`,
-    '/r:System.dll',
-    '/r:System.Core.dll',
-    '/r:System.Windows.Forms.dll',
-    '/r:System.Drawing.dll',
-    '/r:System.Web.Extensions.dll',
-    `/r:${path.join(wpfDir, 'UIAutomationClient.dll')}`,
-    `/r:${path.join(wpfDir, 'UIAutomationTypes.dll')}`,
-    `/r:${path.join(wpfDir, 'WindowsBase.dll')}`,
-    src,
-  ],
-  { stdio: 'inherit' }
-);
-console.log('Built', out, `(${fs.statSync(out).size} bytes)`);
+try {
+  console.log('Compiling WinHelper.cs via', csc);
+  execFileSync(
+    csc,
+    [
+      '/nologo',
+      '/target:exe',
+      '/platform:x64',
+      '/optimize+',
+      `/out:${out}`,
+      '/r:System.dll',
+      '/r:System.Core.dll',
+      '/r:System.Windows.Forms.dll',
+      '/r:System.Drawing.dll',
+      '/r:System.Web.Extensions.dll',
+      `/r:${path.join(wpfDir, 'UIAutomationClient.dll')}`,
+      `/r:${path.join(wpfDir, 'UIAutomationTypes.dll')}`,
+      `/r:${path.join(wpfDir, 'WindowsBase.dll')}`,
+      src,
+      ...(testDir ? ['/main:WindowsHotkeys', path.join(root, 'tests', 'WindowsHotkeys.cs')] : []),
+    ],
+    { stdio: 'inherit' }
+  );
+  if (testDir) execFileSync(out, [], { stdio: 'inherit' });
+  else console.log('Built', out, `(${fs.statSync(out).size} bytes)`);
+} finally {
+  if (testDir) {
+    fs.rmSync(out, { force: true });
+    fs.rmdirSync(testDir);
+  }
+}
