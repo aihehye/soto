@@ -20,7 +20,7 @@ import type {
   SoundSlot,
 } from '../shared/types';
 import type { AsrBackend } from './asr/types';
-import { downloadModelAndRuntime } from './asr/modelManager';
+import { downloadCohereNanoModel, downloadModelAndRuntime } from './asr/modelManager';
 import { computeWavStats, encodePcm16MonoWav } from './asr/wavUtils';
 import { runTextPipeline } from './pipeline/textPipeline';
 import type { PlatformBridge } from './platform/types';
@@ -146,13 +146,18 @@ export function registerIpcHandlers(ctx: AppRuntimeContext): void {
       prev.customCrispAsrPath !== next.customCrispAsrPath
     ) {
       if (prev.asrEngine !== next.asrEngine) {
-        await ctx.switchAsrEngine(next.asrEngine, next);
+        try {
+          await ctx.switchAsrEngine(next.asrEngine, next);
+        } catch {
+          // The selected engine publishes its startup error through the model status.
+        }
       } else {
         void ctx
           .getAsr()
           .restart({
             gpuDeviceId: next.gpuDeviceId,
             customBinaryPath: next.customCrispAsrPath || undefined,
+            verbatim: next.rumble.verbatim,
           })
           .catch(() => {});
       }
@@ -320,7 +325,9 @@ export function registerIpcHandlers(ctx: AppRuntimeContext): void {
     });
 
     try {
-      await downloadModelAndRuntime((progress) => {
+      const download = asr.id === 'crispasr' ? downloadCohereNanoModel : downloadModelAndRuntime;
+      await download((progress) => {
+        if (ctx.getAsr().id !== current.engine) return;
         const snapshot: ModelStatus = {
           ...ctx.getAsr().getStatus(),
           state: 'downloading',
@@ -328,12 +335,15 @@ export function registerIpcHandlers(ctx: AppRuntimeContext): void {
         };
         sendToHub(IPC.EVENT_MODEL_STATUS, snapshot);
       });
+      if (ctx.getAsr().id !== current.engine) return ctx.getAsr().getStatus();
       const settings = ctx.db.getSettings();
       await ctx.getAsr().restart({
         gpuDeviceId: settings.gpuDeviceId,
         customBinaryPath: settings.customCrispAsrPath || undefined,
+        verbatim: settings.rumble.verbatim,
       });
     } catch (err) {
+      if (ctx.getAsr().id !== current.engine) return ctx.getAsr().getStatus();
       const msg = err instanceof Error ? err.message : String(err);
       sendToHub<ModelStatus>(IPC.EVENT_MODEL_STATUS, {
         ...ctx.getAsr().getStatus(),
@@ -350,6 +360,7 @@ export function registerIpcHandlers(ctx: AppRuntimeContext): void {
       await ctx.getAsr().restart({
         gpuDeviceId: settings.gpuDeviceId,
         customBinaryPath: settings.customCrispAsrPath || undefined,
+        verbatim: settings.rumble.verbatim,
       });
     } catch {
       // Status listener updates Hub with exact error

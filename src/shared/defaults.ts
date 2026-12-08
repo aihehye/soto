@@ -100,6 +100,20 @@ export const RUMBLE_LANGUAGES: Array<{ code: string; name: string }> = [
   { code: 'ceb', name: 'Cebuano' },
 ];
 
+const COHERE_LANGUAGE_CODES = new Set([
+  'en', 'fr', 'de', 'it', 'es', 'pt', 'el', 'nl', 'pl', 'zh', 'ja', 'ko', 'vi', 'ar',
+]);
+
+export const COHERE_LANGUAGES = [
+  { code: 'auto', name: 'Auto-Detect (14 languages)' },
+  ...RUMBLE_LANGUAGES.filter(({ code }) => COHERE_LANGUAGE_CODES.has(code)),
+];
+
+export function getCohereLanguageCode(language: string): string {
+  const value = language.trim().toLowerCase();
+  return COHERE_LANGUAGES.find(({ code, name }) => code === value || name.toLowerCase() === value)?.code ?? 'auto';
+}
+
 export function createDefaultSettings(platform: PlatformKind = process.platform as PlatformKind): AppSettings {
   const isLinux = platform === 'linux';
   return {

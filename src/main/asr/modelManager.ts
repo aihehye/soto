@@ -25,6 +25,13 @@ export const ARTIFACTS_META = {
     relativePath: path.join('models', 'rumble-2-flash', 'Rumble-2-Flash-Q8_0.gguf'),
     minBytes: 300_000_000,
   },
+  cohereNano: {
+    modelName: 'Cohere Transcribe 2 Nano (Q5_K)',
+    name: 'cohere-transcribe-2-nano-q5_k.gguf',
+    url: 'https://huggingface.co/cstr/cohere-transcribe-2.0-nano-GGUF/resolve/main/cohere-transcribe-2-nano-q5_k.gguf',
+    relativePath: path.join('models', 'cohere-transcribe-2-nano', 'cohere-transcribe-2-nano-q5_k.gguf'),
+    minBytes: 338_856_000,
+  },
   mmproj: {
     name: 'mmproj-Rumble-2-Flash-Q8_0.gguf',
     url: 'https://huggingface.co/AtomicChat/Rumble-2-Flash-GGUF/resolve/main/mmproj-Rumble-2-Flash-Q8_0.gguf',
@@ -187,6 +194,28 @@ export function getLlamaServerBinaryPath(customResourcesDir?: string): string | 
     }
   }
   return null;
+}
+
+export function getCrispAsrBinaryPath(customResourcesDir?: string): string | null {
+  const binaryName = process.platform === 'win32' ? 'crispasr.exe' : 'crispasr';
+  return findResourceFile(path.join('runtime', 'crispasr', binaryName), customResourcesDir);
+}
+
+function findResourceFile(relativePath: string, customResourcesDir?: string): string | null {
+  for (const dir of getCandidateResourceDirs(customResourcesDir)) {
+    const candidate = path.join(dir, relativePath);
+    if (isNonEmptyFile(candidate)) return candidate;
+  }
+  return null;
+}
+
+export function getCohereNanoModelPath(customResourcesDir?: string): string | null {
+  return findResourceFile(ARTIFACTS_META.cohereNano.relativePath, customResourcesDir);
+}
+
+export function downloadCohereNanoModel(onProgress: (p: DownloadProgress) => void): Promise<void> {
+  const { url, relativePath, name, minBytes } = ARTIFACTS_META.cohereNano;
+  return downloadFileWithProgress(url, path.join(getWritableResourcesDir(), relativePath), name, minBytes, onProgress);
 }
 
 export function getModelPaths(customResourcesDir?: string): ModelPathsInfo {

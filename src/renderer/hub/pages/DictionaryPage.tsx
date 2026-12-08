@@ -57,7 +57,7 @@ const STARTER_PACKS: readonly DictionaryStarterPack[] = [
   },
 ];
 
-export const DictionaryPage: React.FC = () => {
+export const DictionaryPage: React.FC<{ supportsHints: boolean }> = ({ supportsHints }) => {
   const [entries, setEntries] = useState<DictionaryEntry[]>([]);
   const [suggestions, setSuggestions] = useState<DictionarySuggestion[]>([]);
   const [busySuggestionId, setBusySuggestionId] = useState<string | null>(null);
@@ -356,7 +356,7 @@ export const DictionaryPage: React.FC = () => {
         <div>
           <h1 className="page-title">Dictionary</h1>
           <p className="page-subtitle">
-            Teach Rumble-2-Flash custom names, jargon, and exact phrase corrections.
+            Manage vocabulary hints and exact phrase corrections.
           </p>
         </div>
 
@@ -577,7 +577,9 @@ export const DictionaryPage: React.FC = () => {
           </h2>
           <p className="empty-desc">
             {tab === 'hints'
-              ? 'Vocabulary hints bias Rumble-2-Flash toward proper nouns, acronyms, and project names.'
+              ? supportsHints
+                ? 'Vocabulary hints bias recognition toward proper nouns, acronyms, and project names.'
+                : 'Vocabulary hints are used by the llama-server engine.'
               : 'Auto-replacements deterministically rewrite misheard words or spoken aliases after transcription.'}
           </p>
         </div>

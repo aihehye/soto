@@ -1,17 +1,12 @@
 import fs from 'node:fs';
-import path from 'node:path';
 import { execFile, spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { promisify } from 'node:util';
-import type { GpuDeviceInfo, ModelStatus, RumbleOptions } from '../../shared/types';
-import type { AsrBackend, TranscribeRequest, TranscribeResult } from './types';
-import { getModelPaths } from './modelManager';
-import {
-  cleanRumbleOutput,
-  findFreePort,
-  killProcessTree,
-  parseDeviceListOutput,
-} from './llamaServerBackend';
+import type { GpuDeviceInfo, ModelStatus } from '../../shared/types';
+import { getCohereLanguageCode } from '../../shared/defaults';
+import type { AsrBackend, AsrStartOptions, TranscribeRequest, TranscribeResult } from './types';
+import { ARTIFACTS_META, getCohereNanoModelPath, getCrispAsrBinaryPath } from './modelManager';
+import { findFreePort, killProcessTree } from './llamaServerBackend';
 import {
   applyHighPassWav,
   applySpeechEqWav,
@@ -26,14 +21,6 @@ import {
 
 const execFileAsync = promisify(execFile);
 
-export function buildCrispAsrPrefix(rumble: RumbleOptions): string {
-  const tags: string[] = [];
-  if (rumble.digits) tags.push('<digits>');
-  if (!rumble.filler) tags.push('<nofiller>');
-  if (rumble.verbatim) tags.push('<verbatim>');
-  return tags.join('');
-}
-
 export class CrispAsrBackend implements AsrBackend {
   readonly id = 'crispasr' as const;
 
@@ -42,23 +29,21 @@ export class CrispAsrBackend implements AsrBackend {
   private proc: ChildProcess | null = null;
   private baseUrl: string | null = null;
   private isStopping = false;
-  private startPromise: Promise<void> | null = null;
-  private currentPrefix = '<digits><nofiller><verbatim>';
-  private lastStartOptions: { gpuDeviceId: string; customBinaryPath?: string } | null = null;
+  private pending: Promise<unknown> = Promise.resolve();
+  private lastStartOptions: AsrStartOptions | null = null;
   private status: ModelStatus;
 
   constructor(options?: { resourcesDir?: string }) {
     this.resourcesDir = options?.resourcesDir;
-    const paths = getModelPaths(this.resourcesDir);
     this.status = {
       state: 'uninitialized',
       engine: 'crispasr',
-      modelName: 'crispasr (Rumble-2-Flash)',
-      modelPresent: paths.modelPresent,
-      mmprojPresent: paths.mmprojPresent,
-      runtimePresent: false,
+      modelName: ARTIFACTS_META.cohereNano.modelName,
+      modelPresent: getCohereNanoModelPath(this.resourcesDir) !== null,
+      mmprojPresent: false,
+      runtimePresent: getCrispAsrBinaryPath(this.resourcesDir) !== null,
       activeDeviceId: 'auto',
-      activeDeviceName: 'Default Device',
+      activeDeviceName: 'Auto (CrispASR)',
       availableDevices: [],
     };
   }
@@ -95,12 +80,8 @@ export class CrispAsrBackend implements AsrBackend {
     }
 
     const binName = process.platform === 'win32' ? 'crispasr.exe' : 'crispasr';
-    if (this.resourcesDir) {
-      const localBin = path.join(this.resourcesDir, 'runtime', 'crispasr', binName);
-      if (fs.existsSync(localBin)) {
-        return localBin;
-      }
-    }
+    const bundled = getCrispAsrBinaryPath(this.resourcesDir);
+    if (bundled) return bundled;
 
     const locator = process.platform === 'win32' ? 'where' : 'which';
     try {
@@ -120,88 +101,55 @@ export class CrispAsrBackend implements AsrBackend {
     return null;
   }
 
-  async listDevices(customBinaryPath?: string): Promise<GpuDeviceInfo[]> {
-    const binPath = await this.resolveBinaryPath(customBinaryPath);
-    if (!binPath) {
-      this.updateStatus({ availableDevices: [] });
-      return [];
-    }
-
-    try {
-      const { stdout, stderr } = await execFileAsync(binPath, ['--list-devices'], {
-        encoding: 'utf8',
-        timeout: 8000,
-        windowsHide: true,
-      });
-      const devices = parseDeviceListOutput(`${stdout ?? ''}\n${stderr ?? ''}`);
-      this.updateStatus({ availableDevices: devices });
-      return devices;
-    } catch {
-      return this.status.availableDevices;
-    }
+  async listDevices(): Promise<GpuDeviceInfo[]> {
+    return [];
   }
 
-  async start(options: { gpuDeviceId: string; customBinaryPath?: string }): Promise<void> {
-    if (this.startPromise) {
-      return this.startPromise;
-    }
-    this.startPromise = this.startInternal(options);
-    try {
-      await this.startPromise;
-    } finally {
-      this.startPromise = null;
-    }
+  private enqueue<T>(operation: () => Promise<T>): Promise<T> {
+    const result = this.pending.then(operation);
+    this.pending = result.catch(() => {});
+    return result;
   }
 
-  private async startInternal(options: {
-    gpuDeviceId: string;
-    customBinaryPath?: string;
-  }): Promise<void> {
-    if (this.proc && this.proc.exitCode === null && this.baseUrl) {
-      await this.stop();
-    }
+  start(options: AsrStartOptions): Promise<void> {
+    return this.enqueue(() => this.startInternal(options));
+  }
 
+  private async startInternal(options: AsrStartOptions): Promise<void> {
+    await this.stopInternal();
     this.lastStartOptions = { ...options };
     const binPath = await this.resolveBinaryPath(options.customBinaryPath);
-    const paths = getModelPaths(this.resourcesDir);
+    const modelPath = getCohereNanoModelPath(this.resourcesDir);
+    const presence = { runtimePresent: binPath !== null, modelPresent: modelPath !== null };
 
-    if (!binPath) {
-      this.updateStatus({
-        state: 'missing',
-        runtimePresent: false,
-        modelPresent: paths.modelPresent,
-        mmprojPresent: paths.mmprojPresent,
-        errorMessage: 'crispasr binary not found. Set custom crispASR path in Settings.',
-      });
-      throw new Error('crispasr binary not found. Configure a custom crispASR path in Settings.');
+    if (!binPath || !modelPath) {
+      const message = !binPath
+        ? 'CrispASR binary not found. Set its path in Settings or install it in the resources folder.'
+        : 'Cohere Transcribe 2 Nano model not found. Download it in Settings.';
+      this.updateStatus({ ...presence, state: 'missing', errorMessage: message });
+      throw new Error(message);
     }
 
     this.updateStatus({
+      ...presence,
       state: 'starting',
-      runtimePresent: true,
-      modelPresent: paths.modelPresent,
-      mmprojPresent: paths.mmprojPresent,
-      activeDeviceId: options.gpuDeviceId || 'auto',
-      activeDeviceName: options.gpuDeviceId === 'auto' ? 'Auto (crispASR)' : options.gpuDeviceId,
+      activeDeviceId: 'auto',
+      activeDeviceName: 'Auto (CrispASR)',
       errorMessage: undefined,
     });
 
     const port = await findFreePort('127.0.0.1');
     const baseUrl = `http://127.0.0.1:${port}`;
-    const args = ['--server', '--host', '127.0.0.1', '--port', String(port)];
-    if (paths.modelPresent) {
-      args.push('-m', paths.modelPath);
-    }
+    const args = [
+      '--server', '--host', '127.0.0.1', '--port', String(port),
+      '-m', modelPath, '--transcript-mode', options.verbatim ? 'verbatim' : 'clean', '-nt',
+    ];
 
     this.isStopping = false;
     let stderrTail = '';
     const proc = spawn(binPath, args, {
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
-      env: {
-        ...process.env,
-        CRISPASR_QWEN3_SYSTEM_PREFIX: this.currentPrefix,
-      },
     });
 
     proc.stderr?.on('data', (chunk: Buffer | string) => {
@@ -215,6 +163,9 @@ export class CrispAsrBackend implements AsrBackend {
     this.baseUrl = baseUrl;
 
     let earlyExitError: Error | null = null;
+    proc.once('error', (err) => {
+      earlyExitError = err;
+    });
     proc.once('exit', (code, signal) => {
       if (this.proc === proc) {
         this.proc = null;
@@ -231,11 +182,17 @@ export class CrispAsrBackend implements AsrBackend {
 
     try {
       await this.waitForHealth(baseUrl, () => earlyExitError);
-      this.updateStatus({ state: 'ready', errorMessage: undefined });
+      const device = stderrTail.match(/^cohere_v2: encoder [^\r\n]*, backend ([^\r\n]+)/m)?.[1].trim();
+      this.updateStatus({
+        state: 'ready',
+        activeDeviceId: device?.toLowerCase() ?? 'auto',
+        activeDeviceName: device ? `${device} (CrispASR)` : 'Auto (CrispASR)',
+        errorMessage: undefined,
+      });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       this.updateStatus({ state: 'error', errorMessage: message });
-      await this.stop();
+      await this.stopInternal();
       throw err;
     }
   }
@@ -255,19 +212,8 @@ export class CrispAsrBackend implements AsrBackend {
           signal: AbortSignal.timeout(2000),
         });
         if (res.ok) {
-          try {
-            const data = (await res.json()) as { status?: string; ok?: boolean };
-            if (
-              data?.status === 'ok' ||
-              data?.status === 'ready' ||
-              data?.ok === true ||
-              data?.status === undefined
-            ) {
-              return;
-            }
-          } catch {
-            return;
-          }
+          const data = (await res.json()) as { status?: string; backend?: string };
+          if (data.status === 'ok' && data.backend === 'cohere_v2') return;
         }
       } catch {
         // Still booting
@@ -278,7 +224,11 @@ export class CrispAsrBackend implements AsrBackend {
     throw new Error('Timed out waiting for crispasr /health check');
   }
 
-  async stop(): Promise<void> {
+  stop(): Promise<void> {
+    return this.enqueue(() => this.stopInternal());
+  }
+
+  private async stopInternal(): Promise<void> {
     this.isStopping = true;
     const proc = this.proc;
     this.proc = null;
@@ -293,16 +243,18 @@ export class CrispAsrBackend implements AsrBackend {
     }
   }
 
-  async restart(options: { gpuDeviceId: string; customBinaryPath?: string }): Promise<void> {
-    await this.stop();
-    await this.start(options);
+  restart(options: AsrStartOptions): Promise<void> {
+    return this.start(options);
   }
 
-  async transcribe(req: TranscribeRequest): Promise<TranscribeResult> {
-    const desiredPrefix = buildCrispAsrPrefix(req.rumble);
-    if (desiredPrefix !== this.currentPrefix && this.lastStartOptions) {
-      this.currentPrefix = desiredPrefix;
-      await this.restart(this.lastStartOptions);
+  transcribe(req: TranscribeRequest): Promise<TranscribeResult> {
+    return this.enqueue(() => this.transcribeInternal(req));
+  }
+
+  private async transcribeInternal(req: TranscribeRequest): Promise<TranscribeResult> {
+    const verbatim = Boolean(req.rumble.verbatim);
+    if (this.status.state === 'ready' && this.lastStartOptions && verbatim !== Boolean(this.lastStartOptions.verbatim)) {
+      await this.startInternal({ ...this.lastStartOptions, verbatim });
     }
 
     if (this.status.state !== 'ready' || !this.baseUrl) {
@@ -324,27 +276,14 @@ export class CrispAsrBackend implements AsrBackend {
     const preprocessed = applySpeechEqWav(compacted, { includeHighPass: false });
     const chunks = splitWavIntoChunks(preprocessed, DEFAULT_MAX_CHUNK_SEC, DEFAULT_MIN_CHUNK_SEC);
 
+    const language = getCohereLanguageCode(req.language);
     const texts: string[] = [];
     let detectedLanguage: string | undefined;
 
     for (const chunk of chunks) {
       const form = new FormData();
       form.append('file', new Blob([new Uint8Array(chunk)], { type: 'audio/wav' }), 'audio.wav');
-      if (req.language && req.language !== 'auto') {
-        form.append('language', req.language);
-      }
-      form.append('temperature', '0');
-      if (req.contextHints && req.contextHints.length > 0) {
-        const contextStr = req.contextHints
-          .map((h) => h.trim())
-          .filter(Boolean)
-          .slice(0, 60)
-          .join(', ');
-        if (contextStr) {
-          form.append('context', contextStr);
-        }
-      }
-      form.append('vad', 'true');
+      form.append('language', language);
 
       const res = await fetch(`${this.baseUrl}/v1/audio/transcriptions`, {
         method: 'POST',
@@ -357,13 +296,9 @@ export class CrispAsrBackend implements AsrBackend {
       }
 
       const data = (await res.json()) as { text?: string; language?: string };
-      const cleaned = cleanRumbleOutput(data.text ?? '');
-      if (!detectedLanguage) {
-        detectedLanguage = data.language || cleaned.detectedLanguage;
-      }
-      if (cleaned.text) {
-        texts.push(cleaned.text);
-      }
+      detectedLanguage ??= data.language;
+      const text = data.text?.trim();
+      if (text) texts.push(text);
     }
 
     const asrLatencyMs = Math.round(performance.now() - t0);

@@ -22,11 +22,17 @@ export interface TranscribeResult {
   usage?: TokenUsage;
 }
 
+export interface AsrStartOptions {
+  gpuDeviceId: string;
+  customBinaryPath?: string;
+  verbatim?: boolean;
+}
+
 export interface AsrBackend {
   readonly id: 'llama-server' | 'crispasr';
-  start(options: { gpuDeviceId: string; customBinaryPath?: string }): Promise<void>;
+  start(options: AsrStartOptions): Promise<void>;
   stop(): Promise<void>;
-  restart(options: { gpuDeviceId: string; customBinaryPath?: string }): Promise<void>;
+  restart(options: AsrStartOptions): Promise<void>;
   listDevices(): Promise<GpuDeviceInfo[]>;
   getStatus(): ModelStatus;
   transcribe(req: TranscribeRequest): Promise<TranscribeResult>;

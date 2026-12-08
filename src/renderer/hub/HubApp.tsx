@@ -431,7 +431,7 @@ export const HubApp: React.FC = () => {
               onStatsChanged={refreshStats}
             />
           )}
-          {page === 'dictionary' && <DictionaryPage />}
+          {page === 'dictionary' && <DictionaryPage supportsHints={settings.asrEngine === 'llama-server'} />}
           {page === 'snippets' && <SnippetsPage />}
           {page === 'regex' && <RegexRulesPage />}
           {page === 'tokens' && <TokensPage />}

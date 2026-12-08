@@ -14,7 +14,7 @@ import type {
 } from '../shared/types';
 import { CrispAsrBackend } from './asr/crispAsrBackend';
 import { LlamaServerBackend } from './asr/llamaServerBackend';
-import type { AsrBackend, TranscribeRequest, TranscribeResult } from './asr/types';
+import type { AsrBackend, AsrStartOptions, TranscribeRequest, TranscribeResult } from './asr/types';
 import { registerIpcHandlers } from './ipcHandlers';
 import { createPlatformBridge } from './platform';
 import { applyOmarchySetup } from './platform/omarchy';
@@ -68,7 +68,7 @@ class SwitchableAsrProxy implements AsrBackend {
 
   async switchEngine(
     engine: 'llama-server' | 'crispasr',
-    options: { gpuDeviceId: string; customBinaryPath?: string }
+    options: AsrStartOptions
   ): Promise<void> {
     if (this.active.id === engine) {
       await this.active.restart(options);
@@ -87,7 +87,7 @@ class SwitchableAsrProxy implements AsrBackend {
     await this.active.start(options);
   }
 
-  start(options: { gpuDeviceId: string; customBinaryPath?: string }): Promise<void> {
+  start(options: AsrStartOptions): Promise<void> {
     return this.active.start(options);
   }
 
@@ -95,7 +95,7 @@ class SwitchableAsrProxy implements AsrBackend {
     return this.active.stop();
   }
 
-  restart(options: { gpuDeviceId: string; customBinaryPath?: string }): Promise<void> {
+  restart(options: AsrStartOptions): Promise<void> {
     return this.active.restart(options);
   }
 
@@ -465,6 +465,7 @@ async function bootstrap(): Promise<void> {
       await asrProxy!.switchEngine(engine, {
         gpuDeviceId: settings.gpuDeviceId,
         customBinaryPath: settings.customCrispAsrPath || undefined,
+        verbatim: settings.rumble.verbatim,
       });
     },
     stateMachine,
@@ -601,6 +602,7 @@ async function bootstrap(): Promise<void> {
     .start({
       gpuDeviceId: initialSettings.gpuDeviceId,
       customBinaryPath: initialSettings.customCrispAsrPath || undefined,
+      verbatim: initialSettings.rumble.verbatim,
     })
     .catch((err) => {
       console.warn('[Main] ASR startup warning:', err instanceof Error ? err.message : err);
@@ -612,6 +614,7 @@ async function bootstrap(): Promise<void> {
       hudWindow: hudController.window,
       asrProxy,
       asrStartPromise,
+      settings: initialSettings,
       platform,
       shutdown,
     });
@@ -623,6 +626,7 @@ async function runSmokeBootCheck(opts: {
   hudWindow: BrowserWindow;
   asrProxy: SwitchableAsrProxy;
   asrStartPromise: Promise<void>;
+  settings: AppSettings;
   platform: PlatformBridge;
   shutdown: () => Promise<void>;
 }): Promise<void> {
@@ -675,8 +679,8 @@ async function runSmokeBootCheck(opts: {
       const wav = await generateQuickSmokeSpeech();
       const res = await opts.asrProxy.transcribe({
         wavBuffer: wav,
-        language: 'English',
-        rumble: { digits: true, filler: false, verbatim: true },
+        language: opts.settings.language,
+        rumble: opts.settings.rumble,
       });
       transcriptionTest = { ok: true, text: res.rawText, latencyMs: res.asrLatencyMs };
     } catch (err) {
@@ -688,6 +692,9 @@ async function runSmokeBootCheck(opts: {
     hubLoaded: !opts.hubWindow.isDestroyed(),
     hudLoaded: !opts.hudWindow.isDestroyed(),
     asrState: status.state,
+    modelName: status.modelName,
+    modelPresent: status.modelPresent,
+    runtimePresent: status.runtimePresent,
     activeDeviceId: status.activeDeviceId,
     activeDeviceName: status.activeDeviceName,
     helperPids: opts.platform.getHelperPids(),
@@ -723,7 +730,7 @@ async function generateQuickSmokeSpeech(): Promise<Buffer> {
         [
           '-NoProfile',
           '-Command',
-          `Add-Type -AssemblyName System.Speech; $s=New-Object System.Speech.Synthesis.SpeechSynthesizer; $s.SetOutputToWaveFile('${tmpRaw.replace(/'/g, "''")}'); $s.Speak('Smoke boot passed on RTX graphics.'); $s.Dispose()`,
+          `Add-Type -AssemblyName System.Speech; $s=New-Object System.Speech.Synthesis.SpeechSynthesizer; $s.SetOutputToWaveFile('${tmpRaw.replace(/'/g, "''")}'); $s.Speak('The local transcription engine is ready.'); $s.Dispose()`,
         ],
         { timeout: 10000 }
       );

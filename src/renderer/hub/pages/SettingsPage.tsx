@@ -16,7 +16,7 @@ import {
   Volume2,
   Wrench,
 } from 'lucide-react';
-import { createDefaultSettings, RUMBLE_LANGUAGES } from '@shared/defaults';
+import { COHERE_LANGUAGES, createDefaultSettings, RUMBLE_LANGUAGES } from '@shared/defaults';
 import type {
   AppSettings,
   AudioDeviceOption,
@@ -125,12 +125,12 @@ function formatKeyComboFromEvent(e: KeyboardEvent): string | null {
   return parts.join('+');
 }
 
-function getSelectedLanguageValue(current: string): string {
+function getSelectedLanguageValue(current: string, languages: typeof RUMBLE_LANGUAGES): string {
   if (!current || current === 'auto') return 'auto';
-  const exact = RUMBLE_LANGUAGES.find(
+  const exact = languages.find(
     (l) => l.name.toLowerCase() === current.toLowerCase() || l.code.toLowerCase() === current.toLowerCase(),
   );
-  if (!exact) return current;
+  if (!exact) return 'auto';
   return exact.code === 'auto' ? 'auto' : exact.name;
 }
 
@@ -167,6 +167,12 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     () => createDefaultSettings(omarchyEnv?.platform === 'linux' ? 'linux' : 'win32'),
     [omarchyEnv?.platform],
   );
+
+  const isCohere = settings.asrEngine === 'crispasr';
+  const languages = isCohere ? COHERE_LANGUAGES : RUMBLE_LANGUAGES;
+  const activeModel = modelStatus?.engine === settings.asrEngine ? modelStatus : null;
+  const needsModelDownload = activeModel && (!activeModel.modelPresent ||
+    (!isCohere && (!activeModel.mmprojPresent || !activeModel.runtimePresent)));
 
   const refreshAudioDevices = useCallback(async () => {
     const enumerated = await enumerateAudioInputs();
@@ -617,16 +623,17 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               <div className="setting-info">
                 <div className="setting-label">Spoken Language</div>
                 <div className="setting-desc">
-                  Rumble-2-Flash supports 45 languages plus automatic detection.
+                  {isCohere ? '14' : '45'} languages plus automatic detection.
                 </div>
               </div>
               <div className="setting-control" style={{ minWidth: 250 }}>
                 <select
                   className="select"
-                  value={getSelectedLanguageValue(settings.language)}
+                  aria-label="Spoken Language"
+                  value={getSelectedLanguageValue(settings.language, languages)}
                   onChange={(e) => void onUpdateSettings({ language: e.target.value })}
                 >
-                  {RUMBLE_LANGUAGES.map((lang) => {
+                  {languages.map((lang) => {
                     const val = lang.code === 'auto' ? 'auto' : lang.name;
                     return (
                       <option key={lang.code} value={val}>
@@ -648,63 +655,65 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               <span>Local ASR Engine & GPU</span>
               <span
                 className={`chip ${
-                  modelStatus?.state === 'ready'
+                  activeModel?.state === 'ready'
                     ? 'success'
-                    : modelStatus?.state === 'missing' || modelStatus?.state === 'error'
+                    : activeModel?.state === 'missing' || activeModel?.state === 'error'
                       ? 'danger'
                       : 'warning'
                 }`}
               >
-                {modelStatus?.state || 'checking'}
+                {activeModel?.state || 'checking'}
               </span>
             </div>
 
             <div className="setting-row">
               <div className="setting-info">
                 <div className="setting-label">
-                  {modelStatus?.modelName || 'Rumble-2-Flash (GGUF)'}
+                  {activeModel?.modelName ?? 'Checking model?'}
                 </div>
-                <div className="setting-desc">
-                  Active device: {modelStatus?.activeDeviceName || 'Detecting…'} · Model{' '}
-                  {modelStatus?.modelPresent ? 'installed' : 'missing'} · Projector{' '}
-                  {modelStatus?.mmprojPresent ? 'installed' : 'missing'} · Runtime{' '}
-                  {modelStatus?.runtimePresent ? 'ready' : 'missing'}
-                </div>
-                {modelStatus?.errorMessage && (
-                  <div style={{ marginTop: 6, fontSize: 12, color: 'var(--danger)' }}>
-                    {modelStatus.errorMessage}
+                {activeModel && (
+                  <div className="setting-desc">
+                    Active device: {activeModel.activeDeviceName} · Model{' '}
+                    {activeModel.modelPresent ? 'installed' : 'missing'}
+                    {!isCohere && (activeModel.mmprojPresent ? ' · Projector installed' : ' · Projector missing')}
+                    {' · Runtime '}{activeModel.runtimePresent ? 'ready' : 'missing'}
                   </div>
                 )}
-                {modelStatus?.state === 'downloading' && modelStatus.downloadProgress && (
+                {activeModel?.errorMessage && (
+                  <div style={{ marginTop: 6, fontSize: 12, color: 'var(--danger)' }}>
+                    {activeModel.errorMessage}
+                  </div>
+                )}
+                {activeModel?.state === 'downloading' && activeModel.downloadProgress && (
                   <div style={{ marginTop: 8, maxWidth: 340 }}>
                     <div className="mini-progress-track">
                       <div
                         className="mini-progress-fill"
                         style={{
-                          width: `${Math.min(100, modelStatus.downloadProgress.percent)}%`,
+                          width: `${Math.min(100, activeModel.downloadProgress.percent)}%`,
                         }}
                       />
                     </div>
                     <div style={{ marginTop: 4, fontSize: 11.5, color: 'var(--text-muted)' }}>
-                      {modelStatus.downloadProgress.file} ·{' '}
-                      {Math.round(modelStatus.downloadProgress.percent)}%
+                      {activeModel.downloadProgress.file} ·{' '}
+                      {Math.round(activeModel.downloadProgress.percent)}%
                     </div>
                   </div>
                 )}
               </div>
 
               <div className="setting-control" style={{ flexWrap: 'wrap' }}>
-                {!modelStatus?.modelPresent || !modelStatus?.mmprojPresent ? (
+                {needsModelDownload && (
                   <button
                     type="button"
                     className="btn btn-primary btn-sm"
-                    disabled={modelStatus?.state === 'downloading'}
+                    disabled={activeModel?.state === 'downloading'}
                     onClick={() => void window.wisperHub?.downloadModel()}
                   >
                     <Download size={13} />
-                    <span>Download Model</span>
+                    <span>{isCohere ? 'Download Model' : 'Download Model & Runtime'}</span>
                   </button>
-                ) : null}
+                )}
                 <button
                   type="button"
                   className="btn btn-sm"
@@ -716,7 +725,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 <button
                   type="button"
                   className="btn btn-sm"
-                  disabled={smokeRunning}
+                  disabled={smokeRunning || activeModel?.state !== 'ready'}
                   onClick={() => void handleRunSmokeTest()}
                 >
                   <Play size={13} />
@@ -745,12 +754,13 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               <div className="setting-info">
                 <div className="setting-label">Inference Backend</div>
                 <div className="setting-desc">
-                  Use bundled Vulkan llama-server or external crispASR binary.
+                  Choose the local runtime and speech model.
                 </div>
               </div>
               <div className="setting-control" style={{ minWidth: 220 }}>
                 <select
                   className="select"
+                  aria-label="Inference Backend"
                   value={settings.asrEngine}
                   onChange={(e) =>
                     void onUpdateSettings({
@@ -758,23 +768,24 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     })
                   }
                 >
-                  <option value="llama-server">llama-server (Vulkan GPU)</option>
-                  <option value="crispasr">crispasr (External)</option>
+                  <option value="llama-server">llama-server ? Rumble-2-Flash</option>
+                  <option value="crispasr">CrispASR ? Cohere Transcribe 2 Nano</option>
                 </select>
               </div>
             </div>
 
-            {settings.asrEngine === 'crispasr' && (
+            {isCohere && (
               <div className="setting-row">
                 <div className="setting-info">
-                  <div className="setting-label">Custom crispASR Binary Path</div>
-                  <div className="setting-desc">Leave blank to resolve from PATH.</div>
+                  <div className="setting-label">Custom CrispASR Binary Path</div>
+                  <div className="setting-desc">Leave blank to use the bundled runtime or search PATH.</div>
                 </div>
                 <div className="setting-control" style={{ minWidth: 260 }}>
                   <input
                     type="text"
                     className="input mono"
-                    placeholder="/usr/local/bin/crispasr"
+                    aria-label="Custom CrispASR Binary Path"
+                    placeholder="Automatic"
                     value={settings.customCrispAsrPath}
                     onChange={(e) =>
                       void onUpdateSettings({ customCrispAsrPath: e.target.value })
@@ -784,88 +795,96 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               </div>
             )}
 
-            <div className="setting-row">
-              <div className="setting-info">
-                <div className="setting-label">GPU Device</div>
-                <div className="setting-desc">
-                  Prefer discrete GPUs like NVIDIA RTX 4050 for sub-200ms inference.
+            {!isCohere && (
+              <div className="setting-row">
+                <div className="setting-info">
+                  <div className="setting-label">GPU Device</div>
+                  <div className="setting-desc">
+                    Prefer discrete GPUs like NVIDIA RTX 4050 for sub-200ms inference.
+                  </div>
+                </div>
+                <div className="setting-control" style={{ minWidth: 260 }}>
+                  <select
+                    className="select"
+                    value={settings.gpuDeviceId}
+                    onChange={(e) => void onUpdateSettings({ gpuDeviceId: e.target.value })}
+                  >
+                    <option value="auto">Auto (Prefer Discrete GPU)</option>
+                    {(activeModel?.availableDevices || []).map((dev) => (
+                      <option key={dev.id} value={dev.id}>
+                        {dev.description} ({dev.id}){dev.isDiscrete ? ' ★ Discrete' : ''}
+                      </option>
+                    ))}
+                  </select>
                 </div>
               </div>
-              <div className="setting-control" style={{ minWidth: 260 }}>
-                <select
-                  className="select"
-                  value={settings.gpuDeviceId}
-                  onChange={(e) => void onUpdateSettings({ gpuDeviceId: e.target.value })}
-                >
-                  <option value="auto">Auto (Prefer Discrete GPU)</option>
-                  {(modelStatus?.availableDevices || []).map((dev) => (
-                    <option key={dev.id} value={dev.id}>
-                      {dev.description} ({dev.id}){dev.isDiscrete ? ' ★ Discrete' : ''}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
+            )}
           </section>
 
           <section className="settings-group">
             <div className="settings-group-header">
-              <span>Rumble-2-Flash Decoding Controls</span>
+              <span>Decoding Controls</span>
             </div>
 
-            <div className="setting-row">
-              <div className="setting-info">
-                <div className="setting-label">Format Spoken Numbers as Digits</div>
-                <div className="setting-desc">
-                  Output numerals (e.g. &ldquo;42&rdquo; instead of &ldquo;forty two&rdquo;).
+            {!isCohere && (
+              <>
+                <div className="setting-row">
+                  <div className="setting-info">
+                    <div className="setting-label">Format Spoken Numbers as Digits</div>
+                    <div className="setting-desc">
+                      Output numerals (e.g. &ldquo;42&rdquo; instead of &ldquo;forty two&rdquo;).
+                    </div>
+                  </div>
+                  <label className="switch">
+                    <input
+                      type="checkbox"
+                      checked={settings.rumble.digits}
+                      onChange={(e) =>
+                        void onUpdateSettings({
+                          rumble: { ...settings.rumble, digits: e.target.checked },
+                        })
+                      }
+                    />
+                    <span className="switch-track" />
+                  </label>
                 </div>
-              </div>
-              <label className="switch">
-                <input
-                  type="checkbox"
-                  checked={settings.rumble.digits}
-                  onChange={(e) =>
-                    void onUpdateSettings({
-                      rumble: { ...settings.rumble, digits: e.target.checked },
-                    })
-                  }
-                />
-                <span className="switch-track" />
-              </label>
-            </div>
 
-            <div className="setting-row">
-              <div className="setting-info">
-                <div className="setting-label">Remove Filler Words (&ldquo;um&rdquo;, &ldquo;uh&rdquo;)</div>
-                <div className="setting-desc">
-                  Sends <span className="kbd">&lt;nofiller&gt;</span> token natively to Rumble-2-Flash.
+                <div className="setting-row">
+                  <div className="setting-info">
+                    <div className="setting-label">Remove Filler Words (&ldquo;um&rdquo;, &ldquo;uh&rdquo;)</div>
+                    <div className="setting-desc">
+                      Sends <span className="kbd">&lt;nofiller&gt;</span> token natively to Rumble-2-Flash.
+                    </div>
+                  </div>
+                  <label className="switch">
+                    <input
+                      type="checkbox"
+                      checked={!settings.rumble.filler}
+                      onChange={(e) =>
+                        void onUpdateSettings({
+                          rumble: { ...settings.rumble, filler: !e.target.checked },
+                        })
+                      }
+                    />
+                    <span className="switch-track" />
+                  </label>
                 </div>
-              </div>
-              <label className="switch">
-                <input
-                  type="checkbox"
-                  checked={!settings.rumble.filler}
-                  onChange={(e) =>
-                    void onUpdateSettings({
-                      rumble: { ...settings.rumble, filler: !e.target.checked },
-                    })
-                  }
-                />
-                <span className="switch-track" />
-              </label>
-            </div>
+              </>
+            )}
 
             <div className="setting-row">
               <div className="setting-info">
                 <div className="setting-label">Verbatim Mode</div>
                 <div className="setting-desc">
-                  Sends <span className="kbd">&lt;verbatim&gt;</span> to preserve exact phrasing
-                  without paraphrasing.
+                  {isCohere
+                    ? 'Keep filler words and repetitions in the transcript.'
+                    : 'Preserve exact phrasing without paraphrasing.'}
                 </div>
               </div>
               <label className="switch">
                 <input
                   type="checkbox"
+                  aria-label="Verbatim Mode"
                   checked={settings.rumble.verbatim}
                   onChange={(e) =>
                     void onUpdateSettings({
@@ -877,24 +896,26 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               </label>
             </div>
 
-            <div className="setting-row">
-              <div className="setting-info">
-                <div className="setting-label">Use Dictionary as Context Hints</div>
-                <div className="setting-desc">
-                  Injects enabled Vocabulary Hints into the Rumble-2-Flash prompt context.
+            {!isCohere && (
+              <div className="setting-row">
+                <div className="setting-info">
+                  <div className="setting-label">Use Dictionary as Context Hints</div>
+                  <div className="setting-desc">
+                    Injects enabled Vocabulary Hints into the Rumble-2-Flash prompt context.
+                  </div>
                 </div>
+                <label className="switch">
+                  <input
+                    type="checkbox"
+                    checked={settings.useDictionaryHints}
+                    onChange={(e) =>
+                      void onUpdateSettings({ useDictionaryHints: e.target.checked })
+                    }
+                  />
+                  <span className="switch-track" />
+                </label>
               </div>
-              <label className="switch">
-                <input
-                  type="checkbox"
-                  checked={settings.useDictionaryHints}
-                  onChange={(e) =>
-                    void onUpdateSettings({ useDictionaryHints: e.target.checked })
-                  }
-                />
-                <span className="switch-track" />
-              </label>
-            </div>
+            )}
           </section>
         </>
       )}
