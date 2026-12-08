@@ -1,12 +1,14 @@
 # Wisper Flow Local
 
-100% local, zero-LLM voice-to-text dictation matching Wispr Flow's desktop UX, powered by **`Reson8/Rumble-2-Flash`** on your local GPU with native support for **Windows** and **Linux / Omarchy (Arch + Hyprland)**.
+100% local, zero-LLM voice-to-text dictation matching Wispr Flow's desktop UX, powered by **`Cohere Transcribe 2 Nano` (Q5_K GGUF via CrispASR, ~380 MB peak RAM, 0 MB VRAM)** or **`Reson8/Rumble-2-Flash` (via Vulkan `llama-server`)**, with native support for **Windows** and **Linux / Omarchy (Arch + Hyprland)**.
 
 Made by **Hemanth**.
 
 ## Features
 
-- **Local GPU Voice-to-Text (`Rumble-2-Flash` Q8_0 GGUF)** via Vulkan (`llama-server`), supporting 45 languages + auto-detect, native punctuation, casing, digit formatting (`<digits>`), filler removal (`<nofiller>`), verbatim toggle (`<verbatim>`), automatic long-recording pause splitting (`>28s`), and Dictionary context hints.
+- **Dual Local ASR Backends (Zero Cloud, Zero LLM)**:
+  - **Cohere Transcribe 2 Nano (Q5_K GGUF via CrispASR v0.8.57+)**: 323 MB on disk, **~380–400 MB peak RAM**, **0 MB GPU VRAM**, ~220–380 ms warm CPU latency on short dictation clips, 14 languages + `auto`, native `clean` vs `verbatim` transcript modes (strips fillers/stutters inside the ASR model).
+  - **Reson8/Rumble-2-Flash (Q8_0 GGUF via Vulkan `llama-server`)**: optional GPU backend supporting 45 languages + auto-detect, native punctuation, casing, digit formatting (`<digits>`), filler removal (`<nofiller>`), verbatim toggle (`<verbatim>`), automatic long-recording pause splitting (`>28s`), and Dictionary context hints.
 - **Exact Wispr Flow Bar HUD Pill**: non-focus-stealing, always-on-top, multi-monitor cursor-aware pill dockable to `bottom`, `left`, or `right`, with all visual states (`hidden`, `resting` 40x8px, `ready` 50x30px + hover tooltip & right-click quick menu, `active_ptt` 73x30px 10-bar live waveform, `active_popo` 102.5x30px Cancel/Stop hands-free bar, `processing` 98x30px, and `error` 91x30px + toast).
 - **Global Hotkeys & Safety Guards**:
   - Windows defaults: Hold `Ctrl + Win` (or `Caps Lock` with LED suppression / `Mouse4` / `Mouse5`) for Push-to-Talk, `Ctrl + Win + Space` or double-tap PTT for Hands-Free, `Esc` to Cancel, `Alt + Shift + Z` to Paste Last, `Alt + Shift + X` to Copy Last.
@@ -31,10 +33,12 @@ Made by **Hemanth**.
    npm run build:win-helper
    npm run build
    ```
-2. Download the Vulkan runtime and `Rumble-2-Flash-Q8_0` GGUF (~560 MB + 39 MB runtime):
-   ```powershell
-   npm run download:model
-   ```
+2. Set up an ASR backend:
+   - **Cohere Transcribe 2 Nano (recommended, < 400 MB RAM, CPU):** place `crispasr.exe` (`v0.8.57+`) in `resources/runtime/crispasr/` and `cohere-transcribe-2-nano-q5_k.gguf` (from `cstr/cohere-transcribe-2.0-nano-GGUF`) in `resources/models/cohere-transcribe-2-nano/`, then pick **crispASR** in **Settings → Model & GPU**.
+   - **Rumble-2-Flash (Vulkan GPU):** download the Vulkan runtime and `Rumble-2-Flash-Q8_0` GGUF (~560 MB + 39 MB runtime):
+     ```powershell
+     npm run download:model
+     ```
 3. Run the RTX / Vulkan GPU smoke test:
    ```powershell
    npm run smoke:gpu
