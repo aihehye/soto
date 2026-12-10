@@ -741,6 +741,36 @@ describe('Hex neural cleanup during dictation', () => {
     }
   });
 
+  it('applies exact dictionary replacements before Hex cleanup so Hex sees canonical protected terms', async (t) => {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+    const requests: HexCleanupRequest[] = [];
+    const h = createHarness({
+      asrText: 'um open anti-gravity in whisper flow',
+      neuralCleanup: async (request) => {
+        requests.push(request);
+        return request.text.replace(/^um\s+/i, '');
+      },
+    });
+    try {
+      h.db.updateSettings({ neuralCleanupEnabled: true, language: 'English' });
+      const d1 = h.db.upsertDictionary({ phrase: 'anti-gravity', replacement: 'Antigravity' });
+      const d2 = h.db.upsertDictionary({ phrase: 'whisper flow', replacement: 'Wisper Flow' });
+      await submit(h, () => t.mock.timers.tick(650));
+
+      assert.equal(requests.length, 1);
+      assert.equal(requests[0].text, 'um open Antigravity in Wisper Flow');
+      assert.ok(requests[0].protectedTerms.includes('Antigravity'));
+      assert.ok(requests[0].protectedTerms.includes('Wisper Flow'));
+      assert.equal(h.pasteCalls[0]?.text, 'open Antigravity in Wisper Flow');
+
+      const dictAfter = h.db.listDictionary();
+      assert.equal(dictAfter.find((d) => d.id === d1.id)?.frequencyUsed, 1);
+      assert.equal(dictAfter.find((d) => d.id === d2.id)?.frequencyUsed, 1);
+    } finally {
+      h.cleanup();
+    }
+  });
+
   for (const fallback of ['original', 'empty', 'error'] as const) {
     it('runs existing rules on fallback from ' + fallback, async (t) => {
       t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });

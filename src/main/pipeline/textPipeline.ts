@@ -698,6 +698,41 @@ export function runTextPipeline(rawAsrText: string, opts: TextPipelineOptions): 
   return finishTextPipeline(rawAsrText, opts, prepareText(rawAsrText, opts.snippets));
 }
 
+function applyExactDictionaryReplacements(
+  text: string,
+  dictionary: DictionaryEntry[],
+  matchedDictionaryIds: Set<string>,
+): string {
+  const dictRules: Array<{ id: string; term: string; replacement: string }> = [];
+  for (const dict of dictionary) {
+    if (!dict.enabled || dict.replacement === null || dict.replacement === '') continue;
+    const term = dict.phrase.trim();
+    if (!term) continue;
+    dictRules.push({ id: dict.id, term, replacement: dict.replacement });
+  }
+  if (dictRules.length === 0) return text;
+
+  dictRules.sort((a, b) => b.term.length - a.term.length);
+  const ruleByLower = new Map<string, { id: string; replacement: string }>();
+  const escapedTerms: string[] = [];
+  for (const rule of dictRules) {
+    const key = rule.term.toLowerCase();
+    if (ruleByLower.has(key)) continue;
+    ruleByLower.set(key, { id: rule.id, replacement: rule.replacement });
+    escapedTerms.push(escapeRegexLiteral(rule.term));
+  }
+  if (escapedTerms.length === 0) return text;
+
+  const combinedPattern = `(?<![\\p{L}\\p{N}_])(?:${escapedTerms.join('|')})(?![\\p{L}\\p{N}_])(?!['‘’´\`′]t(?![\\p{L}\\p{N}]))`;
+  const combinedRegex = new RegExp(combinedPattern, 'giu');
+  return text.replace(combinedRegex, (match) => {
+    const rule = ruleByLower.get(match.toLowerCase());
+    if (!rule) return match;
+    matchedDictionaryIds.add(rule.id);
+    return rule.replacement;
+  });
+}
+
 export async function runTextPipelineWithNeuralCleanup(
   rawAsrText: string,
   opts: TextPipelineOptions,
@@ -707,8 +742,14 @@ export async function runTextPipelineWithNeuralCleanup(
   const prepared = prepareText(rawAsrText, opts.snippets);
   const { exactMatch, afterPrefixStrip } = prepared;
   let text = afterPrefixStrip;
+  let preMatchedDictionaryIds: Set<string> | undefined;
   const language = settings.language.trim().replace(/^English$/i, 'en');
   if (!exactMatch && text && !settings.verbatim && /^en(?:[-_]|$)/i.test(language)) {
+    // Apply exact dictionary replacements before Hex (matching Hex's own correction-before-tagger order)
+    // so Hex sees the canonical protected terms instead of raw misheard trigger phrases.
+    preMatchedDictionaryIds = new Set<string>();
+    text = applyExactDictionaryReplacements(text, opts.dictionary, preMatchedDictionaryIds);
+
     const protectedTerms = new Set([
       ...opts.dictionary.filter((entry) => entry.enabled)
         .map((entry) => entry.replacement?.trim() || entry.phrase.trim()),
@@ -724,7 +765,7 @@ export async function runTextPipelineWithNeuralCleanup(
       // Continue through the existing text rules when cleanup fails.
     }
   }
-  return finishTextPipeline(rawAsrText, opts, prepared, text);
+  return finishTextPipeline(rawAsrText, opts, prepared, text, preMatchedDictionaryIds);
 }
 
 function finishTextPipeline(
@@ -732,10 +773,11 @@ function finishTextPipeline(
   opts: TextPipelineOptions,
   { afterPrefixStrip, exactMatch }: ReturnType<typeof prepareText>,
   text = afterPrefixStrip,
+  preMatchedDictionaryIds?: Set<string>,
 ): PipelineTrace {
   const matchedExactSnippetId = exactMatch?.id;
   const afterExactSnippet = exactMatch?.expansion ?? afterPrefixStrip;
-  const matchedDictionaryIds = new Set<string>();
+  const matchedDictionaryIds = new Set<string>(preMatchedDictionaryIds);
   const matchedSnippetIds = new Set(exactMatch ? [exactMatch.id] : []);
   const appliedRegexRuleIds: string[] = [];
 
@@ -744,16 +786,18 @@ function finishTextPipeline(
   if (!exactMatch && text.length > 0) {
     const inlineRules: InlineRule[] = [];
 
-    for (const dict of opts.dictionary) {
-      if (!dict.enabled || dict.replacement === null || dict.replacement === '') continue;
-      const term = dict.phrase.trim();
-      if (!term) continue;
-      inlineRules.push({
-        kind: 'dictionary',
-        id: dict.id,
-        term,
-        replacement: dict.replacement,
-      });
+    if (!preMatchedDictionaryIds) {
+      for (const dict of opts.dictionary) {
+        if (!dict.enabled || dict.replacement === null || dict.replacement === '') continue;
+        const term = dict.phrase.trim();
+        if (!term) continue;
+        inlineRules.push({
+          kind: 'dictionary',
+          id: dict.id,
+          term,
+          replacement: dict.replacement,
+        });
+      }
     }
 
     for (const snippet of opts.snippets) {
