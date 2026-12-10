@@ -50,6 +50,23 @@ export interface RumbleOptions {
   verbatim: boolean; // true = <verbatim>
 }
 
+export type HexCleanupStyle = 'prose' | 'casual';
+export type HexCleanupWorkerState = 'idle' | 'starting' | 'ready' | 'unhealthy';
+
+export interface HexCleanupDownloadProgress {
+  phase: 'downloading' | 'verifying' | 'installing';
+  downloadedBytes: number;
+  totalBytes: number;
+}
+
+export interface HexCleanupStatus {
+  modelPresent: boolean;
+  binaryPresent: boolean;
+  worker: HexCleanupWorkerState;
+  downloadProgress?: HexCleanupDownloadProgress;
+  downloadError?: string;
+}
+
 export interface CleanupOptions {
   stripExtraFillers: boolean;
   normalizeSpacing: boolean;
@@ -77,6 +94,8 @@ export interface AppSettings {
   linuxPasteBackend: LinuxPasteBackend;
   theme: ThemeMode;
   cleanup: CleanupOptions;
+  neuralCleanupEnabled: boolean;
+  neuralCleanupStyle: HexCleanupStyle;
   micProfile: MicProfile;
   whisperModeBoost: boolean; // high-gain mic boost toggle
   asrEngine: 'llama-server' | 'crispasr';

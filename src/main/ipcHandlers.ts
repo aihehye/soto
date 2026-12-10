@@ -7,6 +7,7 @@ import { RUMBLE_LANGUAGES } from '../shared/defaults';
 import { IPC } from '../shared/ipcChannels';
 import type {
   AppSettings,
+  HexCleanupStatus,
   AudioDeviceOption,
   DictionaryEntry,
   DockPosition,
@@ -26,6 +27,7 @@ import { runTextPipeline } from './pipeline/textPipeline';
 import type { PlatformBridge } from './platform/types';
 import type { SoundResolver } from './sounds/soundResolver';
 import type { DictationStateMachine } from './stateMachine';
+import type { HexCleanupRunner } from './pipeline/hexCleanupRunner';
 import type { CorpusStore } from './storage/corpusStore';
 import type { AppDatabase } from './storage/db';
 import { computeUsageStats, getTokenUsageStats } from './storage/stats';
@@ -50,6 +52,9 @@ export interface AppRuntimeContext {
   getAsr: () => AsrBackend;
   switchAsrEngine: (engine: 'llama-server' | 'crispasr', settings: AppSettings) => Promise<void>;
   stateMachine: DictationStateMachine;
+  hexCleanupRunner: HexCleanupRunner;
+  getHexCleanupStatus: () => HexCleanupStatus;
+  downloadHexCleanupModel: () => Promise<HexCleanupStatus>;
   soundResolver: SoundResolver;
   getHubWindow: () => BrowserWindow | null;
   getHudController: () => HudWindowController | null;
@@ -125,6 +130,10 @@ export function registerIpcHandlers(ctx: AppRuntimeContext): void {
     prev: AppSettings,
     next: AppSettings
   ): Promise<void> => {
+    if (prev.neuralCleanupEnabled !== next.neuralCleanupEnabled) {
+      if (next.neuralCleanupEnabled) void ctx.hexCleanupRunner.startIfReady();
+      else void ctx.hexCleanupRunner.stop();
+    }
     if (prev.launchAtLogin !== next.launchAtLogin) {
       try {
         app.setLoginItemSettings({
@@ -311,6 +320,9 @@ export function registerIpcHandlers(ctx: AppRuntimeContext): void {
   ipcMain.handle(IPC.TOKEN_STATS_GET, () =>
     getTokenUsageStats(ctx.db.listHistory({ includeArchived: true }))
   );
+
+  ipcMain.handle(IPC.HEX_CLEANUP_STATUS, () => ctx.getHexCleanupStatus());
+  ipcMain.handle(IPC.HEX_CLEANUP_DOWNLOAD, () => ctx.downloadHexCleanupModel());
 
   // ---- Model & GPU ----
   ipcMain.handle(IPC.MODEL_STATUS, () => ctx.getAsr().getStatus());

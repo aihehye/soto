@@ -154,6 +154,8 @@ export function createDefaultSettings(platform: PlatformKind = process.platform 
     terminalPasteMode: 'ctrl-shift-v',
     linuxPasteBackend: 'auto',
     theme: isLinux ? 'omarchy' : 'dark',
+    neuralCleanupEnabled: false,
+    neuralCleanupStyle: 'prose',
     cleanup: {
       stripExtraFillers: true,
       normalizeSpacing: true,

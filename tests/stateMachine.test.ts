@@ -9,6 +9,7 @@ import { AppDatabase } from '../src/main/storage/db.ts';
 import { computeUsageStats, getTokenUsageStats } from '../src/main/storage/stats.ts';
 // @ts-ignore Node --experimental-strip-types requires explicit .ts extension
 import { buildDictionaryContextHints, DictationStateMachine, extractWindowContextTokens, isDictionaryHintEcho } from '../src/main/stateMachine.ts';
+import type { HexCleanupRequest } from '../src/main/pipeline/hexCleanupRunner';
 import type { AsrBackend, TranscribeRequest, TranscribeResult } from '../src/main/asr/types';
 import type {
   ForegroundAppInfo,
@@ -34,6 +35,7 @@ function createHarness(opts?: {
   pasteOk?: boolean;
   asrText?: string;
   asrError?: Error;
+  neuralCleanup?: (request: HexCleanupRequest) => Promise<string>;
   selectAllResult?: { ok: boolean; text?: string; previousClipboard?: string; error?: string };
 }) {
   const { dir, dbPath } = createTempDbPath();
@@ -142,6 +144,7 @@ function createHarness(opts?: {
 
   const sm = new DictationStateMachine({
     getSettings: (): AppSettings => db.getSettings(),
+    neuralCleanup: opts?.neuralCleanup,
     platform,
     asr,
     db,
@@ -659,6 +662,126 @@ describe('isDictionaryHintEcho & zero-speech hint suppression', () => {
       assert.equal(h.transcribeCalls.length, 1);
       assert.equal(h.transcribeCalls[0].contextHints, undefined);
       assert.equal(h.pasteCalls.length, 0);
+    } finally {
+      h.cleanup();
+    }
+  });
+});
+
+describe('Hex neural cleanup during dictation', () => {
+  async function submit(h: ReturnType<typeof createHarness>, tick: () => void) {
+    await h.sm.handlePttDown();
+    tick();
+    await h.sm.handlePttUp();
+    await h.sm.handleAudioSubmitted({
+      sessionId: h.recordCommands[0].sessionId,
+      wavBuffer: Buffer.from([1, 2, 3, 4]),
+      speechDurationMs: 1500,
+      totalDurationMs: 2000,
+    });
+  }
+
+  for (const scenario of ['disabled', 'exact snippet', 'verbatim', 'non-English'] as const) {
+    it('bypasses the worker for ' + scenario, async (t) => {
+      t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+      let calls = 0;
+      const h = createHarness({
+        asrText: 'language English<asr_text>hello world<|im_end|>',
+        neuralCleanup: async () => { calls++; return 'rewritten'; },
+      });
+      try {
+        const defaults = h.db.getSettings();
+        assert.equal(defaults.neuralCleanupEnabled, false);
+        assert.equal(defaults.neuralCleanupStyle, 'prose');
+        h.db.updateSettings({
+          neuralCleanupEnabled: scenario !== 'disabled',
+          language: scenario === 'non-English' ? 'Spanish' : 'English',
+          rumble: { ...defaults.rumble, verbatim: scenario === 'verbatim' },
+        });
+        if (scenario === 'exact snippet') {
+          h.db.upsertSnippet({ trigger: 'Hello world!', expansion: 'https://example.com/', exactOnly: true });
+        }
+        await submit(h, () => t.mock.timers.tick(650));
+        assert.equal(calls, 0);
+        assert.equal(h.pasteCalls[0]?.text, scenario === 'exact snippet' ? 'https://example.com/' : 'hello world');
+      } finally {
+        h.cleanup();
+      }
+    });
+  }
+
+  it('protects dictionary and window terms, runs rules after cleanup, and preserves ASR history', async (t) => {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+    const requests: HexCleanupRequest[] = [];
+    const rawText = 'language English<asr_text>um open ticket seven<|endoftext|>';
+    const h = createHarness({
+      foregroundApp: { processName: 'code.exe', title: 'Antigravity - Visual Studio Code', isTerminal: false },
+      asrText: rawText,
+      neuralCleanup: async (request) => {
+        requests.push(request);
+        return 'open my ticket 7';
+      },
+    });
+    try {
+      h.db.updateSettings({ neuralCleanupEnabled: true, neuralCleanupStyle: 'casual', language: 'auto' });
+      h.db.upsertDictionary({ phrase: 'cohere', replacement: 'Cohere' });
+      h.db.upsertDictionary({ phrase: 'omitted', replacement: 'Omitted', enabled: false });
+      h.db.upsertSnippet({ trigger: 'my', expansion: 'our', exactOnly: false });
+      h.db.upsertRegexRule({ name: 'Ticket', pattern: 'ticket (\\d+)', replacement: 'ISSUE-$1', flags: 'g' });
+      await submit(h, () => t.mock.timers.tick(650));
+
+      assert.deepEqual(requests, [{
+        text: 'um open ticket seven', language: 'en', asrFamily: 'qwen3', style: 'casual',
+        protectedTerms: ['Cohere', 'Antigravity'], verbatim: false,
+      }]);
+      assert.equal(h.pasteCalls[0]?.text, 'open our ISSUE-7');
+      assert.equal(h.historyAdded[0]?.asrText, rawText);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  for (const fallback of ['original', 'empty', 'error'] as const) {
+    it('runs existing rules on fallback from ' + fallback, async (t) => {
+      t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+      const h = createHarness({
+        asrText: 'hello world',
+        neuralCleanup: async ({ text }) => {
+          if (fallback === 'error') throw new Error('worker exited');
+          return fallback === 'empty' ? '  ' : text;
+        },
+      });
+      try {
+        h.db.updateSettings({ neuralCleanupEnabled: true });
+        h.db.upsertRegexRule({ name: 'Example', pattern: 'world', replacement: 'there', flags: 'g' });
+        await submit(h, () => t.mock.timers.tick(650));
+        assert.equal(h.pasteCalls[0]?.text, 'hello there');
+      } finally {
+        h.cleanup();
+      }
+    });
+  }
+
+  it('never pastes or records history when cancelled during cleanup', async (t) => {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+    let resolveCleanup!: (text: string) => void;
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => { markStarted = resolve; });
+    const h = createHarness({
+      neuralCleanup: () => new Promise((resolve) => {
+        resolveCleanup = resolve;
+        markStarted();
+      }),
+    });
+    try {
+      h.db.updateSettings({ neuralCleanupEnabled: true });
+      const submitted = submit(h, () => t.mock.timers.tick(650));
+      await started;
+      await h.sm.handleCancel();
+      resolveCleanup('stale result');
+      await submitted;
+      assert.equal(h.pasteCalls.length, 0);
+      assert.equal(h.historyAdded.length, 0);
     } finally {
       h.cleanup();
     }

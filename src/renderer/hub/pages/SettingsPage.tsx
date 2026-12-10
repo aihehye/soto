@@ -20,6 +20,7 @@ import { COHERE_LANGUAGES, createDefaultSettings, RUMBLE_LANGUAGES } from '@shar
 import type {
   AppSettings,
   AudioDeviceOption,
+  HexCleanupStatus,
   DockPosition,
   LinuxPasteBackend,
   MicProfile,
@@ -157,6 +158,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
   const [soundStatuses, setSoundStatuses] = useState<SoundSlotStatus[]>([]);
   const [lowercaseAppInput, setLowercaseAppInput] = useState('');
+  const [hexStatus, setHexStatus] = useState<HexCleanupStatus | null>(null);
+  const [hexConnectionError, setHexConnectionError] = useState('');
 
   const [omarchyBusy, setOmarchyBusy] = useState(false);
   const [showLuaSnippet, setShowLuaSnippet] = useState(false);
@@ -173,6 +176,36 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const activeModel = modelStatus?.engine === settings.asrEngine ? modelStatus : null;
   const needsModelDownload = activeModel && (!activeModel.modelPresent ||
     (!isCohere && (!activeModel.mmprojPresent || !activeModel.runtimePresent)));
+
+  const hexProgress = hexStatus?.downloadProgress;
+  const hexBadge = !hexStatus ? (hexConnectionError ? 'Unavailable' : 'Checking')
+    : !hexStatus.binaryPresent ? 'Worker missing'
+    : hexProgress ? { downloading: 'Downloading', verifying: 'Verifying', installing: 'Installing' }[hexProgress.phase]
+    : hexStatus.downloadError ? 'Download failed'
+    : !hexStatus.modelPresent ? 'Model needed'
+    : !settings.neuralCleanupEnabled ? 'Off'
+    : { idle: 'Installed', starting: 'Starting', ready: 'Ready', unhealthy: 'Worker unavailable' }[hexStatus.worker];
+
+  useEffect(() => {
+    const hub = window.wisperHub;
+    if (activeTab !== 'cleanup' || !hub) return;
+    let active = true;
+    let receivedEvent = false;
+    setHexConnectionError('');
+    const unsubscribe = hub.onHexCleanupStatus((status) => {
+      receivedEvent = true;
+      setHexStatus(status);
+    });
+    void hub.getHexCleanupStatus().then((status) => {
+      if (active && !receivedEvent) setHexStatus(status);
+    }).catch(() => {
+      if (active && !receivedEvent) setHexConnectionError('Could not check the cleanup worker.');
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [activeTab]);
 
   const refreshAudioDevices = useCallback(async () => {
     const enumerated = await enumerateAudioInputs();
@@ -1161,6 +1194,88 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             </div>
           </section>
         </>
+      )}
+
+      {activeTab === 'cleanup' && (
+        <section className="settings-group" aria-label="Hex Neural Cleanup">
+          <div className="settings-group-header">
+            <span>Neural Cleanup</span>
+            <span role="status" className={hexBadge === 'Ready' ? 'chip success' : 'chip'}>
+              {hexBadge}
+            </span>
+          </div>
+
+          <div className="setting-row">
+            <div className="setting-info">
+              <label className="setting-label" htmlFor="hex-cleanup-enabled">Hex Neural Cleanup (27 MB local ONNX)</label>
+              <div className="setting-desc" id="hex-cleanup-description">
+                Cleans up fillers and self-corrections in English before paste.
+                {hexStatus?.binaryPresent === false && ' This build is missing the Hex cleanup worker.'}
+                {hexBadge === 'Worker unavailable' && ' Existing cleanup rules will run. Hex will retry on a later dictation.'}
+              </div>
+            </div>
+            <label className="switch">
+              <input
+                id="hex-cleanup-enabled"
+                type="checkbox"
+                checked={settings.neuralCleanupEnabled}
+                aria-describedby="hex-cleanup-description"
+                onChange={(e) => void onUpdateSettings({ neuralCleanupEnabled: e.target.checked })}
+              />
+              <span className="switch-track" />
+            </label>
+          </div>
+
+          <div className="setting-row">
+            <label className="setting-label" htmlFor="hex-cleanup-style">Style</label>
+            <div className="setting-control">
+              <select
+                id="hex-cleanup-style"
+                className="select"
+                value={settings.neuralCleanupStyle}
+                onChange={(e) => void onUpdateSettings({
+                  neuralCleanupStyle: e.target.value === 'casual' ? 'casual' : 'prose',
+                })}
+              >
+                <option value="prose">Prose</option>
+                <option value="casual">Casual</option>
+              </select>
+            </div>
+          </div>
+
+          {(hexProgress || (hexStatus?.binaryPresent && !hexStatus.modelPresent) || hexConnectionError || hexStatus?.downloadError) && (
+            <div className="setting-row">
+              <div className="setting-info">
+                {hexProgress?.phase === 'downloading' && (
+                  <progress
+                    aria-label="Hex cleanup model download"
+                    value={hexProgress.downloadedBytes}
+                    max={hexProgress.totalBytes}
+                  />
+                )}
+                {(hexConnectionError || hexStatus?.downloadError) && (
+                  <div className="setting-desc" role="alert">{hexConnectionError || hexStatus?.downloadError}</div>
+                )}
+              </div>
+              {hexStatus?.binaryPresent && !hexStatus.modelPresent && (
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={!!hexProgress}
+                  onClick={() => {
+                    setHexConnectionError('');
+                    void window.wisperHub?.downloadHexCleanupModel().catch(() => {
+                      setHexConnectionError('Could not start the model download.');
+                    });
+                  }}
+                >
+                  <Download size={13} aria-hidden="true" />
+                  <span>Download model (27 MB)</span>
+                </button>
+              )}
+            </div>
+          )}
+        </section>
       )}
 
       {activeTab === 'cleanup' && (

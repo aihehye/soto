@@ -2,7 +2,8 @@ import crypto from 'node:crypto';
 // @ts-ignore Node --experimental-strip-types requires explicit .ts extension
 import { DICTATION_DEBOUNCE_MS, DOUBLE_TAP_WINDOW_MS, MAX_RECORDING_STOP_MS, MAX_RECORDING_WARN_MS } from '../shared/defaults.ts';
 // @ts-ignore Node --experimental-strip-types requires explicit .ts extension
-import { runTextPipeline } from './pipeline/textPipeline.ts';
+import { runTextPipeline, runTextPipelineWithNeuralCleanup, type TextPipelineOptions } from './pipeline/textPipeline.ts';
+import type { HexCleanupRequest } from './pipeline/hexCleanupRunner';
 // @ts-ignore Node --experimental-strip-types requires explicit .ts extension
 import { recordCorrectionSighting, scheduleCorrectionWatch, shouldAutoPromoteCorrection } from './pipeline/correctionWatcher.ts';
 // @ts-ignore Node --experimental-strip-types requires explicit .ts extension
@@ -26,6 +27,7 @@ export interface StateMachineDeps {
   platform: PlatformBridge;
   asr: AsrBackend;
   db: AppDatabase;
+  neuralCleanup?: (request: HexCleanupRequest) => Promise<string>;
   corpusStore?: Pick<CorpusStore, 'saveClip'>;
   sendHudState: (payload: HudPayload) => void;
   sendRecordCommand: (cmd: {
@@ -637,14 +639,24 @@ export class DictationStateMachine {
 
     const snippets = this.deps.db.listSnippets();
     const regexRules = this.deps.db.listRegexRules();
-    const trace = runTextPipeline(rawText, {
+    const pipelineOptions: TextPipelineOptions = {
       dictionary,
       snippets,
       regexRules,
       cleanup: settings.cleanup,
       targetAppName: capturedApp.processName,
       contextTerms: windowContextTokens,
-    });
+    };
+    const trace = settings.neuralCleanupEnabled && this.deps.neuralCleanup
+      ? await runTextPipelineWithNeuralCleanup(rawText, pipelineOptions, {
+          language: settings.language.toLowerCase() === 'auto'
+            ? detectedLanguage ?? settings.language : settings.language,
+          style: settings.neuralCleanupStyle,
+          verbatim: settings.rumble.verbatim,
+        }, this.deps.neuralCleanup)
+      : runTextPipeline(rawText, pipelineOptions);
+
+    if (this.disposed || this.sessionId !== activeSessionId) return;
 
     if (trace.matchedDictionaryIds.length > 0) {
       this.deps.db.incrementDictionaryUsage(trace.matchedDictionaryIds);

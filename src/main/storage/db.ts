@@ -178,6 +178,10 @@ function mergeSettings(base: AppSettings, patch?: Partial<AppSettings> | null): 
   return {
     ...base,
     ...patch,
+    neuralCleanupEnabled: typeof patch.neuralCleanupEnabled === 'boolean'
+      ? patch.neuralCleanupEnabled : base.neuralCleanupEnabled,
+    neuralCleanupStyle: patch.neuralCleanupStyle === 'prose' || patch.neuralCleanupStyle === 'casual'
+      ? patch.neuralCleanupStyle : base.neuralCleanupStyle,
     micProfile:
       patch.micProfile === 'quiet' || patch.micProfile === 'noisy'
         ? patch.micProfile

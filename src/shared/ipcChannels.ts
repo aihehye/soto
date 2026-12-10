@@ -34,6 +34,8 @@ export const IPC = {
   TOKEN_STATS_GET: 'stats:tokens-get',
 
   MODEL_STATUS: 'model:status',
+  HEX_CLEANUP_STATUS: 'hex-cleanup:status',
+  HEX_CLEANUP_DOWNLOAD: 'hex-cleanup:download',
   MODEL_DOWNLOAD: 'model:download',
   MODEL_RESTART: 'model:restart',
   MODEL_TEST_SMOKE: 'model:test-smoke',
@@ -64,6 +66,7 @@ export const IPC = {
   EVENT_PLAY_SOUND: 'event:play-sound', // { slot, dataUrl }
   EVENT_SHORTCUT_CAPTURED: 'event:shortcut-captured',
   EVENT_MODEL_STATUS: 'event:model-status',
+  EVENT_HEX_CLEANUP_STATUS: 'event:hex-cleanup-status',
   EVENT_SETTINGS_CHANGED: 'event:settings-changed',
   EVENT_HISTORY_ADDED: 'event:history-added',
   EVENT_OMARCHY_PALETTE: 'event:omarchy-palette',

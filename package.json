@@ -8,8 +8,9 @@
     "build": "npm run build:renderer && npm run build:main",
     "build:renderer": "vite build",
     "build:main": "node scripts/build-main.mjs",
+    "build:hex-cleanup": "node scripts/build-hex-cleanup.mjs",
     "build:win-helper": "node scripts/build-win-helper.mjs",
-    "dist:win": "npm run build:win-helper && npm run build && electron-builder --win nsis",
+    "dist:win": "npm run build:win-helper && npm run build:hex-cleanup && npm run build && electron-builder --win nsis",
     "generate:assets": "node scripts/generate-assets.mjs",
     "download:model": "node scripts/download-model.mjs",
     "smoke:gpu": "node scripts/smoke-test-gpu.mjs",
@@ -43,12 +44,17 @@
     "files": [
       "dist/**/*",
       "assets/**/*",
+      "THIRD_PARTY_NOTICES.md",
       "package.json"
     ],
     "extraResources": [
       {
         "from": "native/win-helper/wisper-win-helper.exe",
         "to": "win-helper/wisper-win-helper.exe"
+      },
+      {
+        "from": "native/hex-cleanup/wisper-hex-cleanup.exe",
+        "to": "hex-cleanup/wisper-hex-cleanup.exe"
       }
     ],
     "win": {

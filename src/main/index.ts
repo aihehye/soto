@@ -16,6 +16,8 @@ import { CrispAsrBackend } from './asr/crispAsrBackend';
 import { LlamaServerBackend } from './asr/llamaServerBackend';
 import type { AsrBackend, AsrStartOptions, TranscribeRequest, TranscribeResult } from './asr/types';
 import { registerIpcHandlers } from './ipcHandlers';
+import { HexCleanupModelManager } from './pipeline/hexCleanupModelManager';
+import { HexCleanupRunner } from './pipeline/hexCleanupRunner';
 import { createPlatformBridge } from './platform';
 import { applyOmarchySetup } from './platform/omarchy';
 import type { PlatformBridge } from './platform/types';
@@ -299,6 +301,22 @@ async function bootstrap(): Promise<void> {
   db = new AppDatabase(dbPath);
   const corpusStore = new CorpusStore(app.getPath('userData'), db);
   const initialSettings = db.getSettings();
+  const hexCleanupModel = new HexCleanupModelManager(
+    app.getPath('userData'), app.getAppPath(), app.isPackaged ? process.resourcesPath : undefined,
+  );
+  const getHexCleanupStatus = () => ({ ...hexCleanupModel.getStatus(), worker: hexCleanupRunner.getStatus() });
+  const publishHexCleanupStatus = () => {
+    if (hubWindow && !hubWindow.isDestroyed() && !hubWindow.webContents.isDestroyed()) {
+      hubWindow.webContents.send(IPC.EVENT_HEX_CLEANUP_STATUS, getHexCleanupStatus());
+    }
+  };
+  const hexCleanupRunner: HexCleanupRunner = new HexCleanupRunner(() => {
+    if (isQuitting || !db?.getSettings().neuralCleanupEnabled) return null;
+    const file = hexCleanupModel.getBinary();
+    const modelDir = hexCleanupModel.getModelDir();
+    return file && modelDir ? { file, args: ['--model-dir', modelDir] } : null;
+  }, publishHexCleanupStatus);
+  if (initialSettings.neuralCleanupEnabled) void hexCleanupRunner.startIfReady();
 
   const bundledSoundsDir = path.join(rootDir, 'assets', 'sounds');
   const soundResolver = new SoundResolver(bundledSoundsDir, initialSettings.customSoundDir);
@@ -337,6 +355,7 @@ async function bootstrap(): Promise<void> {
 
   stateMachine = new DictationStateMachine({
     getSettings: () => db!.getSettings(),
+    neuralCleanup: (request) => hexCleanupRunner.cleanup(request),
     platform,
     asr: asrProxy,
     db,
@@ -469,6 +488,15 @@ async function bootstrap(): Promise<void> {
       });
     },
     stateMachine,
+    hexCleanupRunner,
+    getHexCleanupStatus,
+    downloadHexCleanupModel: async () => {
+      if (hexCleanupModel.getBinary()) {
+        await hexCleanupModel.download(publishHexCleanupStatus);
+        void hexCleanupRunner.startIfReady();
+      }
+      return getHexCleanupStatus();
+    },
     soundResolver,
     getHubWindow: () => hubWindow,
     getHudController: () => hudController,
@@ -501,6 +529,7 @@ async function bootstrap(): Promise<void> {
     await Promise.allSettled([
       platform?.stop() ?? Promise.resolve(),
       asrProxy?.stop() ?? Promise.resolve(),
+      hexCleanupRunner.stop(),
     ]);
     try {
       activateServer?.close();

@@ -629,6 +629,11 @@
   transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1), background 0.16s ease;
 }
 
+#hex-cleanup-enabled:focus-visible + .switch-track {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
 .switch input:checked + .switch-track {
   background: var(--accent);
 }

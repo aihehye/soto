@@ -9,6 +9,7 @@ import type {
   DictionarySuggestion,
   HistoryEntry,
   ModelStatus,
+  HexCleanupStatus,
   OmarchyEnvironment,
   OmarchyPalette,
   PipelineTrace,
@@ -126,6 +127,11 @@ export const wisperHubApi = {
     ipcRenderer.invoke(IPC.CORPUS_EXPORT, outputDir),
   getStats: (): Promise<UsageStats> => ipcRenderer.invoke(IPC.STATS_GET),
   getTokenStats: (): Promise<TokenUsageStats> => ipcRenderer.invoke(IPC.TOKEN_STATS_GET),
+
+  getHexCleanupStatus: (): Promise<HexCleanupStatus> => ipcRenderer.invoke(IPC.HEX_CLEANUP_STATUS),
+  downloadHexCleanupModel: (): Promise<HexCleanupStatus> => ipcRenderer.invoke(IPC.HEX_CLEANUP_DOWNLOAD),
+  onHexCleanupStatus: (cb: (status: HexCleanupStatus) => void): (() => void) =>
+    subscribe<HexCleanupStatus>(IPC.EVENT_HEX_CLEANUP_STATUS, cb),
 
   // Model & GPU
   getModelStatus: (): Promise<ModelStatus> => ipcRenderer.invoke(IPC.MODEL_STATUS),

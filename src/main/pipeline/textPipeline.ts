@@ -1,5 +1,6 @@
 // @ts-ignore Node --experimental-strip-types requires explicit .ts extension
 import { COMMON_ENGLISH_WORDS } from './typoFixer.ts';
+import type { HexCleanupRequest } from './hexCleanupRunner';
 import type {
   CleanupOptions,
   DictionaryEntry,
@@ -677,38 +678,70 @@ export function validateRegexPattern(
   }
 }
 
-export function runTextPipeline(
-  rawAsrText: string,
-  opts: TextPipelineOptions
-): PipelineTrace {
+function prepareText(rawAsrText: string, snippets: SnippetEntry[]) {
   // Step 1: Strip any stray `language <Name><asr_text>` prefix and trim outer whitespace.
   const afterPrefixStrip = rawAsrText
-    .replace(/^\s*(?:language\s+[^\r\n<]+?)?<asr_text>/iu, '')
+    .trim()
+    .replace(/^(?:language\s+[^\r\n<]+?)?<asr_text>/iu, '')
+    .replace(/(?:<\|im_end\|>|<\|endoftext\|>)+$/g, '')
     .trim();
 
   // Step 2: Full-utterance exact snippet match (punctuation/symbol/case insensitive).
-  let matchedExactSnippetId: string | undefined;
-  let afterExactSnippet = afterPrefixStrip;
-  const matchedDictionaryIds = new Set<string>();
-  const matchedSnippetIds = new Set<string>();
-  const appliedRegexRuleIds: string[] = [];
-
   const normalizedTranscript = normalizeForExactSnippet(afterPrefixStrip);
-  if (normalizedTranscript.length > 0) {
-    const enabledSnippets = opts.snippets.filter((s) => s.enabled);
-    const exactMatch = enabledSnippets.find(
-      (s) => normalizeForExactSnippet(s.trigger) === normalizedTranscript
-    );
-    if (exactMatch) {
-      matchedExactSnippetId = exactMatch.id;
-      matchedSnippetIds.add(exactMatch.id);
-      afterExactSnippet = exactMatch.expansion;
+  const exactMatch = normalizedTranscript
+    ? snippets.find((s) => s.enabled && normalizeForExactSnippet(s.trigger) === normalizedTranscript)
+    : undefined;
+  return { afterPrefixStrip, exactMatch };
+}
+
+export function runTextPipeline(rawAsrText: string, opts: TextPipelineOptions): PipelineTrace {
+  return finishTextPipeline(rawAsrText, opts, prepareText(rawAsrText, opts.snippets));
+}
+
+export async function runTextPipelineWithNeuralCleanup(
+  rawAsrText: string,
+  opts: TextPipelineOptions,
+  settings: Pick<HexCleanupRequest, 'language' | 'style' | 'verbatim'>,
+  cleanup: (request: HexCleanupRequest) => Promise<string>,
+): Promise<PipelineTrace> {
+  const prepared = prepareText(rawAsrText, opts.snippets);
+  const { exactMatch, afterPrefixStrip } = prepared;
+  let text = afterPrefixStrip;
+  const language = settings.language.trim().replace(/^English$/i, 'en');
+  if (!exactMatch && text && !settings.verbatim && /^en(?:[-_]|$)/i.test(language)) {
+    const protectedTerms = new Set([
+      ...opts.dictionary.filter((entry) => entry.enabled)
+        .map((entry) => entry.replacement?.trim() || entry.phrase.trim()),
+      ...(opts.contextTerms ?? []),
+    ]);
+    protectedTerms.delete('');
+    try {
+      const cleaned = await cleanup({
+        ...settings, text, language, asrFamily: 'qwen3', protectedTerms: [...protectedTerms],
+      });
+      if (cleaned.trim()) text = cleaned;
+    } catch {
+      // Continue through the existing text rules when cleanup fails.
     }
   }
+  return finishTextPipeline(rawAsrText, opts, prepared, text);
+}
+
+function finishTextPipeline(
+  rawAsrText: string,
+  opts: TextPipelineOptions,
+  { afterPrefixStrip, exactMatch }: ReturnType<typeof prepareText>,
+  text = afterPrefixStrip,
+): PipelineTrace {
+  const matchedExactSnippetId = exactMatch?.id;
+  const afterExactSnippet = exactMatch?.expansion ?? afterPrefixStrip;
+  const matchedDictionaryIds = new Set<string>();
+  const matchedSnippetIds = new Set(exactMatch ? [exactMatch.id] : []);
+  const appliedRegexRuleIds: string[] = [];
 
   // Step 3: Longest-first Dictionary replacement + inline Snippets (skipped if exact snippet matched).
-  let afterDictionaryAndInlineSnippets = afterExactSnippet;
-  if (!matchedExactSnippetId && afterExactSnippet.length > 0) {
+  let afterDictionaryAndInlineSnippets = exactMatch ? afterExactSnippet : text;
+  if (!exactMatch && text.length > 0) {
     const inlineRules: InlineRule[] = [];
 
     for (const dict of opts.dictionary) {
@@ -749,7 +782,7 @@ export function runTextPipeline(
     if (escapedTerms.length > 0) {
       const combinedPattern = `(?<![\\p{L}\\p{N}_])(?:${escapedTerms.join('|')})(?![\\p{L}\\p{N}_])(?!['‘’´\`′]t(?![\\p{L}\\p{N}]))`;
       const combinedRegex = new RegExp(combinedPattern, 'giu');
-      afterDictionaryAndInlineSnippets = afterExactSnippet.replace(combinedRegex, (match) => {
+      afterDictionaryAndInlineSnippets = text.replace(combinedRegex, (match) => {
         const rule = ruleByLower.get(match.toLowerCase());
         if (!rule) return match;
         if (rule.kind === 'dictionary') {
