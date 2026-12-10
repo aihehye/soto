@@ -38,14 +38,17 @@
   "build": {
     "appId": "com.wisperflow.local",
     "productName": "Wisper Flow Local",
+    "npmRebuild": false,
     "directories": {
       "output": "release"
     },
     "files": [
       "dist/**/*",
+      "!dist/**/*.map",
       "assets/**/*",
       "THIRD_PARTY_NOTICES.md",
-      "package.json"
+      "package.json",
+      "!node_modules/**/*"
     ],
     "extraResources": [
       {

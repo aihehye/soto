@@ -316,7 +316,6 @@ async function bootstrap(): Promise<void> {
     const modelDir = hexCleanupModel.getModelDir();
     return file && modelDir ? { file, args: ['--model-dir', modelDir] } : null;
   }, publishHexCleanupStatus);
-  if (initialSettings.neuralCleanupEnabled) void hexCleanupRunner.startIfReady();
 
   const bundledSoundsDir = path.join(rootDir, 'assets', 'sounds');
   const soundResolver = new SoundResolver(bundledSoundsDir, initialSettings.customSoundDir);
@@ -407,6 +406,47 @@ async function bootstrap(): Promise<void> {
   const hubHtmlPath = path.join(rootDir, 'dist', 'renderer', 'index.html');
   const hudHtmlPath = path.join(rootDir, 'dist', 'renderer', 'hud.html');
 
+  // Register IPC handlers before opening Hub so first-frame IPC resolves immediately.
+  registerIpcHandlers({
+    db,
+    corpusStore,
+    platform,
+    getAsr: () => asrProxy!,
+    switchAsrEngine: async (engine, settings) => {
+      await asrProxy!.switchEngine(engine, {
+        gpuDeviceId: settings.gpuDeviceId,
+        customBinaryPath: settings.customCrispAsrPath || undefined,
+        verbatim: settings.rumble.verbatim,
+      });
+    },
+    stateMachine,
+    hexCleanupRunner,
+    getHexCleanupStatus,
+    downloadHexCleanupModel: async () => {
+      if (hexCleanupModel.getBinary()) {
+        await hexCleanupModel.download(publishHexCleanupStatus);
+        void hexCleanupRunner.startIfReady();
+      }
+      return getHexCleanupStatus();
+    },
+    soundResolver,
+    getHubWindow: () => hubWindow,
+    getHudController: () => hudController,
+    getTray: () => tray,
+    getAudioDevices: () => audioDevices,
+    setAudioDevices: (devices) => {
+      audioDevices = devices;
+    },
+    getLatestPalette: () => latestPalette,
+    setLatestPalette: (palette) => {
+      latestPalette = palette;
+    },
+    playSoundOnWindow,
+    setCapturingShortcutField: (field) => {
+      capturingField = field;
+    },
+  });
+
   hubWindow = createHubWindow({
     preloadPath: hubPreloadPath,
     rendererUrl: devServerUrl,
@@ -415,6 +455,21 @@ async function bootstrap(): Promise<void> {
     startHidden: startHidden || isSmokeBoot,
     isQuitting: () => isQuitting,
   });
+
+  // Let the Hub window paint first before spawning background helpers / ONNX / ASR servers.
+  if (!startHidden && !isSmokeBoot) {
+    await new Promise<void>((resolve) => {
+      if (!hubWindow || hubWindow.isDestroyed() || hubWindow.isVisible()) {
+        resolve();
+        return;
+      }
+      const timer = setTimeout(resolve, 400);
+      hubWindow.once('ready-to-show', () => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
+  }
 
   hudController = createHudWindow({
     preloadPath: hudPreloadPath,
@@ -472,46 +527,6 @@ async function bootstrap(): Promise<void> {
         isQuitting = true;
         app.quit();
       },
-    },
-  });
-
-  registerIpcHandlers({
-    db,
-    corpusStore,
-    platform,
-    getAsr: () => asrProxy!,
-    switchAsrEngine: async (engine, settings) => {
-      await asrProxy!.switchEngine(engine, {
-        gpuDeviceId: settings.gpuDeviceId,
-        customBinaryPath: settings.customCrispAsrPath || undefined,
-        verbatim: settings.rumble.verbatim,
-      });
-    },
-    stateMachine,
-    hexCleanupRunner,
-    getHexCleanupStatus,
-    downloadHexCleanupModel: async () => {
-      if (hexCleanupModel.getBinary()) {
-        await hexCleanupModel.download(publishHexCleanupStatus);
-        void hexCleanupRunner.startIfReady();
-      }
-      return getHexCleanupStatus();
-    },
-    soundResolver,
-    getHubWindow: () => hubWindow,
-    getHudController: () => hudController,
-    getTray: () => tray,
-    getAudioDevices: () => audioDevices,
-    setAudioDevices: (devices) => {
-      audioDevices = devices;
-    },
-    getLatestPalette: () => latestPalette,
-    setLatestPalette: (palette) => {
-      latestPalette = palette;
-    },
-    playSoundOnWindow,
-    setCapturingShortcutField: (field) => {
-      capturingField = field;
     },
   });
 
@@ -626,7 +641,10 @@ async function bootstrap(): Promise<void> {
     console.error('[Main] PlatformBridge start error:', err);
   }
 
-  // Start local GPU ASR server cleanly in background (or await if smoke-boot)
+  // Start local GPU ASR server and Hex cleanup worker cleanly in background after Hub is visible.
+  if (db.getSettings().neuralCleanupEnabled) {
+    void hexCleanupRunner.startIfReady();
+  }
   const asrStartPromise = asrProxy
     .start({
       gpuDeviceId: initialSettings.gpuDeviceId,

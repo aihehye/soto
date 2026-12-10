@@ -28,6 +28,17 @@ interface Worker {
   closed: Promise<void>;
 }
 
+export function isHexCleanupEnglish(language: string): boolean {
+  const trimmed = language.trim();
+  return /^english$/i.test(trimmed) || /^en(?:[-_]|$)/i.test(trimmed);
+}
+
+export function normalizeHexCleanupLanguage(language: string): string {
+  const trimmed = language.trim();
+  if (/^english$/i.test(trimmed)) return 'en';
+  return trimmed;
+}
+
 export function hexCleanupDeadlineMs(text: string): number {
   // Hex v3.7.0 estimates 140 words per overlapping ONNX window, line by line.
   const windows = text.split('\n').reduce((total, line) => {
@@ -103,7 +114,7 @@ export class HexCleanupRunner {
   }
 
   cleanup(input: HexCleanupRequest): Promise<string> {
-    if (input.verbatim || !/^en(?:[-_]|$)/i.test(input.language.trim()) || !input.text.trim()) {
+    if (input.verbatim || !isHexCleanupEnglish(input.language) || !input.text.trim()) {
       return Promise.resolve(input.text);
     }
     const worker = this.worker;
@@ -153,7 +164,13 @@ export class HexCleanupRunner {
         continue;
       }
       this.active = request;
-      worker.child.stdin.write(JSON.stringify({ cmd: 'cleanup', id: request.id, ...request.input }) + '\n',
+      worker.child.stdin.write(
+        JSON.stringify({
+          cmd: 'cleanup',
+          id: request.id,
+          ...request.input,
+          language: normalizeHexCleanupLanguage(request.input.language),
+        }) + '\n',
         (error) => { if (error) this.fail(worker); });
       return;
     }

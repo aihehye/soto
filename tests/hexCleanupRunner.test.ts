@@ -12,7 +12,7 @@ const fakeWorker = `
   const input = require('node:readline').createInterface({ input: process.stdin });
   console.log(JSON.stringify({ type: 'ready', version: '3.1', loadMs: 3 }));
   input.on('line', (line) => {
-    const { cmd, id, text, protectedTerms } = JSON.parse(line);
+    const { cmd, id, text, language, protectedTerms } = JSON.parse(line);
     if (cmd === 'shutdown') {
       if (process.argv[1]) fs.writeFileSync(process.argv[1], 'shutdown');
       process.exit(0);
@@ -20,7 +20,7 @@ const fakeWorker = `
     if (text === 'timeout') return;
     if (text === 'malformed') return console.log('{');
     if (text === 'crash') return process.exit(17);
-    const output = text === 'empty' ? ' ' : [id, text, ...protectedTerms].join(' ');
+    const output = text === 'empty' ? ' ' : [id, language, text, ...protectedTerms].join(' ');
     console.log(JSON.stringify({ id, ok: true, text: output, changed: true, elapsedMs: 2 }));
   });
 `;
@@ -43,11 +43,11 @@ it('warms, serializes requests, and stops via the shutdown command', async () =>
 
     assert.deepEqual(await Promise.all([
       runner.cleanup(request('one')), runner.cleanup(request('two')),
-    ]), ['1 one Cohere', '2 two Cohere']);
+    ]), ['1 en one Cohere', '2 en two Cohere']);
     assert.equal(await runner.cleanup(request('empty')), 'empty');
     assert.equal(await runner.cleanup(request('keep verbatim', { verbatim: true })), 'keep verbatim');
     assert.equal(await runner.cleanup(request('hola', { language: 'es' })), 'hola');
-    assert.equal(await runner.cleanup(request('three')), '4 three Cohere');
+    assert.equal(await runner.cleanup(request('three', { language: 'English' })), '4 en three Cohere');
     await runner.stop();
     assert.equal(runner.getStatus(), 'idle');
     assert.equal(await readFile(shutdownMarker, 'utf8'), 'shutdown');
@@ -70,7 +70,7 @@ for (const failure of ['timeout', 'malformed', 'crash'] as const) {
       await delay(275);
       assert.equal(await runner.cleanup(request('recover')), 'recover');
       assert.equal(await runner.startIfReady(), true);
-      assert.equal(await runner.cleanup(request('ready again')), '3 ready again Cohere');
+      assert.equal(await runner.cleanup(request('ready again')), '3 en ready again Cohere');
     } finally {
       await runner.stop();
     }

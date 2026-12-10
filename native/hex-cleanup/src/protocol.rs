@@ -253,4 +253,13 @@ mod tests {
         }
         assert_eq!(responses[5], json!({"id": 5, "ok": true, "pong": true}));
     }
+
+    #[test]
+    fn accepts_english_display_name() {
+        assert!(applies_to("English"));
+        assert!(applies_to("en"));
+        assert!(applies_to("en-US"));
+        assert!(!applies_to("auto"));
+        assert!(!applies_to("Spanish"));
+    }
 }
