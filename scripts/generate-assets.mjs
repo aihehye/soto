@@ -1,15 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import zlib from 'node:zlib';
+import { execFileSync } from 'node:child_process';
+import electron from 'electron';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(__dirname, '..');
 const soundsDir = path.join(root, 'assets', 'sounds');
-const iconsDir = path.join(root, 'assets', 'icons');
 
 fs.mkdirSync(soundsDir, { recursive: true });
-fs.mkdirSync(iconsDir, { recursive: true });
 
 // ---- WAV Synthesizer (48 kHz 16-bit stereo PCM) ----
 const SAMPLE_RATE = 48000;
@@ -204,172 +203,7 @@ writeWavStereo(
   ])
 );
 
-// ---- Pure-JS RGBA -> PNG & ICO Icon Generator ----
-function crc32(buf) {
-  let c = 0xffffffff;
-  for (let i = 0; i < buf.length; i++) {
-    c ^= buf[i];
-    for (let k = 0; k < 8; k++) {
-      c = (c >>> 1) ^ (c & 1 ? 0xedb88320 : 0);
-    }
-  }
-  return (c ^ 0xffffffff) >>> 0;
-}
-
-function pngChunk(type, data) {
-  const len = Buffer.alloc(4);
-  len.writeUInt32BE(data.length, 0);
-  const typeBuf = Buffer.from(type, 'ascii');
-  const crcInput = Buffer.concat([typeBuf, data]);
-  const crcBuf = Buffer.alloc(4);
-  crcBuf.writeUInt32BE(crc32(crcInput), 0);
-  return Buffer.concat([len, typeBuf, data, crcBuf]);
-}
-
-function encodePng(width, height, rgba) {
-  const signature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
-  const ihdr = Buffer.alloc(13);
-  ihdr.writeUInt32BE(width, 0);
-  ihdr.writeUInt32BE(height, 4);
-  ihdr[8] = 8; // bit depth
-  ihdr[9] = 6; // RGBA
-  ihdr[10] = 0;
-  ihdr[11] = 0;
-  ihdr[12] = 0;
-
-  const stride = width * 4 + 1;
-  const raw = Buffer.alloc(stride * height);
-  for (let y = 0; y < height; y++) {
-    raw[y * stride] = 0; // filter None
-    rgba.copy(raw, y * stride + 1, y * width * 4, (y + 1) * width * 4);
-  }
-  const compressed = zlib.deflateSync(raw, { level: 9 });
-  return Buffer.concat([
-    signature,
-    pngChunk('IHDR', ihdr),
-    pngChunk('IDAT', compressed),
-    pngChunk('IEND', Buffer.alloc(0)),
-  ]);
-}
-
-function encodeIco(pngBuffers, sizes) {
-  const count = pngBuffers.length;
-  const header = Buffer.alloc(6);
-  header.writeUInt16LE(0, 0);
-  header.writeUInt16LE(1, 2); // ICON
-  header.writeUInt16LE(count, 4);
-
-  const entries = [];
-  let offset = 6 + count * 16;
-  for (let i = 0; i < count; i++) {
-    const size = sizes[i];
-    const png = pngBuffers[i];
-    const entry = Buffer.alloc(16);
-    entry[0] = size >= 256 ? 0 : size;
-    entry[1] = size >= 256 ? 0 : size;
-    entry[2] = 0;
-    entry[3] = 0;
-    entry.writeUInt16LE(1, 4);
-    entry.writeUInt16LE(32, 6);
-    entry.writeUInt32LE(png.length, 8);
-    entry.writeUInt32LE(offset, 12);
-    offset += png.length;
-    entries.push(entry);
-  }
-  return Buffer.concat([header, ...entries, ...pngBuffers]);
-}
-
-function drawRoundedIcon(size, bgColor, fgColor, border = false) {
-  const buf = Buffer.alloc(size * size * 4);
-  const radius = size * 0.26;
-  const half = size / 2;
-
-  const setPx = (x, y, r, g, b, a) => {
-    if (x < 0 || x >= size || y < 0 || y >= size) return;
-    const idx = (y * size + x) * 4;
-    const alpha = Math.max(0, Math.min(255, Math.round(a)));
-    const srcA = alpha / 255;
-    const dstA = buf[idx + 3] / 255;
-    const outA = srcA + dstA * (1 - srcA);
-    if (outA <= 0) return;
-    buf[idx] = Math.round((r * srcA + buf[idx] * dstA * (1 - srcA)) / outA);
-    buf[idx + 1] = Math.round((g * srcA + buf[idx + 1] * dstA * (1 - srcA)) / outA);
-    buf[idx + 2] = Math.round((b * srcA + buf[idx + 2] * dstA * (1 - srcA)) / outA);
-    buf[idx + 3] = Math.round(outA * 255);
-  };
-
-  // Rounded square background
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const dx = Math.max(Math.abs(x + 0.5 - half) - (half - radius - 1), 0);
-      const dy = Math.max(Math.abs(y + 0.5 - half) - (half - radius - 1), 0);
-      const dist = Math.hypot(dx, dy) - radius;
-      if (dist <= 0.6) {
-        const cov = Math.max(0, Math.min(1, 0.6 - dist));
-        let [r, g, b] = bgColor;
-        if (border && dist > -size * 0.04) {
-          r = Math.min(255, r + 40);
-          g = Math.min(255, g + 40);
-          b = Math.min(255, b + 40);
-        }
-        setPx(x, y, r, g, b, cov * 255);
-      }
-    }
-  }
-
-  // 5-bar waveform glyph in the center
-  const heights = [0.24, 0.44, 0.62, 0.44, 0.24];
-  const barW = Math.max(2, Math.round(size * 0.085));
-  const gap = Math.max(1, Math.round(size * 0.065));
-  const totalW = heights.length * barW + (heights.length - 1) * gap;
-  const startX = Math.round((size - totalW) / 2);
-
-  for (let b = 0; b < heights.length; b++) {
-    const bh = Math.max(barW, Math.round(size * heights[b]));
-    const bx = startX + b * (barW + gap);
-    const by = Math.round((size - bh) / 2);
-    const rCap = barW / 2;
-    for (let y = by; y < by + bh; y++) {
-      for (let x = bx; x < bx + barW; x++) {
-        const cx = bx + rCap;
-        const cyTop = by + rCap;
-        const cyBot = by + bh - rCap;
-        let alpha = 255;
-        if (y + 0.5 < cyTop) {
-          const d = Math.hypot(x + 0.5 - cx, y + 0.5 - cyTop);
-          if (d > rCap + 0.5) alpha = 0;
-        } else if (y + 0.5 > cyBot) {
-          const d = Math.hypot(x + 0.5 - cx, y + 0.5 - cyBot);
-          if (d > rCap + 0.5) alpha = 0;
-        }
-        if (alpha > 0) setPx(x, y, fgColor[0], fgColor[1], fgColor[2], alpha);
-      }
-    }
-  }
-
-  return encodePng(size, size, buf);
-}
-
-// Tray icons (dark badge with crisp white waveform + active emerald badge)
-const trayPng16 = drawRoundedIcon(16, [18, 18, 22], [250, 250, 250], false);
-const trayPng32 = drawRoundedIcon(32, [18, 18, 22], [250, 250, 250], true);
-const trayActive32 = drawRoundedIcon(32, [16, 145, 90], [255, 255, 255], false);
-fs.writeFileSync(path.join(iconsDir, 'tray.png'), trayPng32);
-fs.writeFileSync(path.join(iconsDir, 'tray-16.png'), trayPng16);
-fs.writeFileSync(path.join(iconsDir, 'tray-active.png'), trayActive32);
-
-// App icons (PNG + multi-size ICO)
-const app256 = drawRoundedIcon(256, [15, 16, 20], [244, 244, 246], true);
-const app128 = drawRoundedIcon(128, [15, 16, 20], [244, 244, 246], true);
-const app48 = drawRoundedIcon(48, [15, 16, 20], [244, 244, 246], true);
-const app32 = drawRoundedIcon(32, [15, 16, 20], [244, 244, 246], true);
-const app16 = drawRoundedIcon(16, [15, 16, 20], [244, 244, 246], false);
-
-fs.writeFileSync(path.join(iconsDir, 'app.png'), app256);
-fs.writeFileSync(
-  path.join(iconsDir, 'app.ico'),
-  encodeIco([app16, app32, app48, app128, app256], [16, 32, 48, 128, 256])
-);
-
 console.log('Generated 8 WAV cues in', soundsDir);
-console.log('Generated icons in', iconsDir);
+const env = { ...process.env };
+delete env.ELECTRON_RUN_AS_NODE;
+execFileSync(electron, [path.join(__dirname, 'generate-icons.cjs')], { env, stdio: 'inherit', windowsHide: true });

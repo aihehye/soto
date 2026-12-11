@@ -383,7 +383,7 @@ export const HudApp: React.FC = () => {
           onContextMenu={handleContextMenu}
           role="button"
           tabIndex={-1}
-          aria-label="Wisper Flow HUD"
+          aria-label="Soto HUD"
         >
           {payload.state === 'ready' && (
             <span className="hud-mic-icon">

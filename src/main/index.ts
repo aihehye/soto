@@ -29,6 +29,10 @@ import { AppTrayController } from './tray';
 import { createHubWindow, showAndFocusHub } from './windows/hubWindow';
 import { createHudWindow, type HudWindowController } from './windows/hudWindow';
 
+// Keep the original Electron profile and single-instance lock across the Soto rename.
+app.setPath('userData', path.join(app.getPath('appData'), 'wisper-flow'));
+app.setName('Soto');
+
 const argv = process.argv.slice(1);
 const isSetupOmarchyCli = argv.includes('--setup-omarchy') || argv.includes('setup-omarchy');
 const isSmokeBoot = argv.includes('--smoke-boot');

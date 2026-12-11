@@ -56,7 +56,7 @@ export function createHudWindow(opts: {
 
   const isWin = process.platform === 'win32';
   const win = new BrowserWindow({
-    title: 'Wisper Flow HUD',
+    title: 'Soto HUD',
     x: initialBounds.x,
     y: initialBounds.y,
     width: initialBounds.width,

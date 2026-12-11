@@ -21,9 +21,9 @@ export interface ManifestLine {
   corrected: boolean;
 }
 
-const COLAB_README = `# Wisper Flow Speech Corpus (Colab LoRA Export)
+const COLAB_README = `# Soto Speech Corpus (Colab LoRA Export)
 
-This folder was exported from Wisper Flow for Whisper / Rumble-2-Flash LoRA fine-tuning.
+This folder was exported from Soto for Whisper / Rumble-2-Flash LoRA fine-tuning.
 
 ## Contents
 

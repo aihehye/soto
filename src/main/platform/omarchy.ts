@@ -234,8 +234,8 @@ export function generateOmarchyLuaBindings(shortcuts?: Partial<ShortcutsConfig>)
 
 export function generateOmarchyLuaWindowRule(): string {
   return [
-    '-- Wisper Flow floating HUD pill (stays clickable, never steals focus)',
-    'o.window({ class = "wisper-flow", title = "Wisper Flow HUD" }, { float = true, pin = true, no_initial_focus = true, no_shadow = true, no_blur = true, border_size = 0, move = { "(monitor_w-window_w)/2", "monitor_h-window_h-48" } })',
+    '-- Soto floating HUD pill (stays clickable, never steals focus)',
+    'o.window({ class = "wisper-flow", title = "Soto HUD" }, { float = true, pin = true, no_initial_focus = true, no_shadow = true, no_blur = true, border_size = 0, move = { "(monitor_w-window_w)/2", "monitor_h-window_h-48" } })',
   ].join('\n');
 }
 
@@ -260,11 +260,11 @@ export function generateOmarchyConfBindings(shortcuts?: Partial<ShortcutsConfig>
 
 export function generateOmarchyConfWindowRule(): string {
   return [
-    '# Wisper Flow HUD window rule (Hyprland 0.53+ block syntax)',
+    '# Soto HUD window rule (Hyprland 0.53+ block syntax)',
     'windowrule {',
     '  name = wisper-flow-hud',
     '  match:class = ^(wisper-flow)$',
-    '  match:title = ^(Wisper Flow HUD)$',
+    '  match:title = ^(Soto HUD)$',
     '  float = on',
     '  pin = on',
     '  no_initial_focus = on',
@@ -380,7 +380,7 @@ function hasWindowRuleInFence(filePath: string): boolean {
   const content = readTextSafe(filePath);
   if (!content) return false;
   if (!hasFencedBlock(filePath)) return false;
-  return content.includes('Wisper Flow HUD') || content.includes('wisper-flow-hud');
+  return content.includes('Soto HUD') || content.includes('wisper-flow-hud');
 }
 
 export function resolveOmarchyThemeTomlPath(homeDir?: string): string | null {

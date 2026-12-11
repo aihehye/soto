@@ -321,10 +321,10 @@ export const HubApp: React.FC = () => {
       <aside className="hub-sidebar">
         <div>
           <div className="hub-brand">
-            <div className="hub-brand-mark">WF</div>
+            <span className="hub-brand-mark" aria-hidden="true" />
             <div className="hub-brand-text">
-              <span className="hub-brand-title">Wisper Flow</span>
-              <span className="hub-brand-sub">Local · Zero-LLM</span>
+              <span className="hub-brand-title">Soto</span>
+              <span className="hub-brand-sub">Local · Voice typing</span>
             </div>
           </div>
 

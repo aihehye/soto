@@ -11,7 +11,7 @@ export interface HubWindowOptions {
 
 export function createHubWindow(opts: HubWindowOptions): BrowserWindow {
   const win = new BrowserWindow({
-    title: 'Wisper Flow Local',
+    title: 'Soto',
     width: 1080,
     height: 740,
     minWidth: 840,

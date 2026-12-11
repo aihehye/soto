@@ -963,7 +963,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             <div className="setting-row">
               <div className="setting-info">
                 <div className="setting-label">Launch at Login</div>
-                <div className="setting-desc">Start Wisper Flow quietly in the background.</div>
+                <div className="setting-desc">Start Soto quietly in the background.</div>
               </div>
               <label className="switch">
                 <input
@@ -1117,7 +1117,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               <div className="setting-info">
                 <div className="setting-label">Custom Sound Folder</div>
                 <div className="setting-desc mono">
-                  {settings.customSoundDir || 'Using built-in Wisper Flow chimes'}
+                  {settings.customSoundDir || 'Using built-in Soto chimes'}
                 </div>
               </div>
               <div className="setting-control">

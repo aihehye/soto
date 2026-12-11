@@ -5,7 +5,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 cd "$PROJECT_DIR"
 
-echo "=== Wisper Flow Local — Omarchy / Arch Installer ==="
+echo "=== Soto — Omarchy / Arch Installer ==="
 
 if command -v pacman >/dev/null 2>&1; then
   echo "[1/6] Checking system packages..."
@@ -56,5 +56,5 @@ echo "[6/6] Configuring Omarchy / Hyprland bindings, HUD rules, and theme hook..
 systemctl --user enable --now wisper-flow.service || true
 
 echo ""
-echo "Done! Wisper Flow Local is installed and configured for Omarchy."
+echo "Done! Soto is installed and configured for Omarchy."
 echo "Hold Right Alt for Push-to-Talk, or tap Alt+Space for Hands-Free."

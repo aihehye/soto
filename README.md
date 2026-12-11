@@ -1,6 +1,8 @@
-# Wisper Flow Local
+<img src="assets/icons/app.png" width="72" alt="" />
 
-100% local, zero-LLM voice-to-text dictation matching Wispr Flow's desktop UX, powered by **`Cohere Transcribe 2 Nano` (Q5_K GGUF via CrispASR, ~380 MB peak RAM, 0 MB VRAM)** or **`Reson8/Rumble-2-Flash` (via Vulkan `llama-server`)**, with native support for **Windows** and **Linux / Omarchy (Arch + Hyprland)**.
+# Soto
+
+Soto types what you say into the active app on Windows and Linux. Speech recognition runs on your device with **`Cohere Transcribe 2 Nano` (Q5_K GGUF via CrispASR, ~380 MB peak RAM, 0 MB VRAM)** or **`Reson8/Rumble-2-Flash` (via Vulkan `llama-server`)**.
 
 Made by **Hemanth**.
 
@@ -9,7 +11,7 @@ Made by **Hemanth**.
 - **Dual Local ASR Backends (Zero Cloud, Zero LLM)**:
   - **Cohere Transcribe 2 Nano (Q5_K GGUF via CrispASR v0.8.57+)**: 323 MB on disk, **~380–400 MB peak RAM**, **0 MB GPU VRAM**, ~220–380 ms warm CPU latency on short dictation clips, 14 languages + `auto`, native `clean` vs `verbatim` transcript modes (strips fillers/stutters inside the ASR model).
   - **Reson8/Rumble-2-Flash (Q8_0 GGUF via Vulkan `llama-server`)**: optional GPU backend supporting 45 languages + auto-detect, native punctuation, casing, digit formatting (`<digits>`), filler removal (`<nofiller>`), verbatim toggle (`<verbatim>`), automatic long-recording pause splitting (`>28s`), and Dictionary context hints.
-- **Exact Wispr Flow Bar HUD Pill**: non-focus-stealing, always-on-top, multi-monitor cursor-aware pill dockable to `bottom`, `left`, or `right`, with all visual states (`hidden`, `resting` 40x8px, `ready` 50x30px + hover tooltip & right-click quick menu, `active_ptt` 73x30px 10-bar live waveform, `active_popo` 102.5x30px Cancel/Stop hands-free bar, `processing` 98x30px, and `error` 91x30px + toast).
+- **Floating dictation bar**: non-focus-stealing, always-on-top, multi-monitor cursor-aware pill dockable to `bottom`, `left`, or `right`, with all visual states (`hidden`, `resting` 40x8px, `ready` 50x30px + hover tooltip & right-click quick menu, `active_ptt` 73x30px 10-bar live waveform, `active_popo` 102.5x30px Cancel/Stop hands-free bar, `processing` 98x30px, and `error` 91x30px + toast).
 - **Global Hotkeys & Safety Guards**:
   - Windows defaults: Hold `Ctrl + Win` (or `Caps Lock` with LED suppression / `Mouse4` / `Mouse5`) for Push-to-Talk, `Ctrl + Win + Space` or double-tap PTT for Hands-Free, `Esc` to Cancel, `Alt + Shift + Z` to Paste Last, `Alt + Shift + X` to Copy Last.
   - Omarchy / Linux defaults: Hold `Right Alt` (`Alt_R`) for Push-to-Talk, tap `Alt + Space` for Hands-Free (avoiding Omarchy's reserved `Super + Space` / `Super + C/V/X` keys).
@@ -52,7 +54,7 @@ Made by **Hemanth**.
 
 ## Linux & Omarchy (v3 `.conf` & v4 `.lua`) Quick Start
 
-Omarchy uses Wayland + Hyprland + PipeWire. Wisper Flow Local integrates cleanly without root privileges or keyloggers:
+Omarchy uses Wayland + Hyprland + PipeWire. Soto integrates cleanly without root privileges or keyloggers:
 
 - **Hold-to-Talk**: Hyprland `bind`/`bindr` invokes the tiny C socket trigger `wisper-flow-ctl` (`<2 ms`) talking to `$XDG_RUNTIME_DIR/wisper-flow.sock`.
 - **Floating Pill**: Hyprland window rules enforce `float`, `pin`, `no_initial_focus`, `no_shadow`, `no_blur`, and bottom-center placement (without disabling clicks on Hands-Free buttons).

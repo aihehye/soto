@@ -38,7 +38,7 @@ export class AppTrayController {
     this.callbacks = opts.callbacks;
 
     this.tray = new Tray(this.idleIcon);
-    this.tray.setToolTip('Wisper Flow Local — Ready');
+    this.tray.setToolTip('Soto — Ready');
     this.tray.on('click', () => {
       this.callbacks.onOpenHub();
     });
@@ -67,8 +67,8 @@ export class AppTrayController {
       this.tray.setImage(this.isListening ? this.activeIcon : this.idleIcon);
       this.tray.setToolTip(
         this.isListening
-          ? 'Wisper Flow Local — Listening...'
-          : `Wisper Flow Local — ${this.settings.shortcuts.pushToTalk}`
+          ? 'Soto — Listening...'
+          : `Soto — ${this.settings.shortcuts.pushToTalk}`
       );
     }
     this.rebuildMenu();
@@ -197,7 +197,7 @@ export class AppTrayController {
       },
       { type: 'separator' },
       {
-        label: 'Quit Wisper Flow Local',
+        label: 'Quit Soto',
         click: () => this.callbacks.onQuit(),
       },
     ];

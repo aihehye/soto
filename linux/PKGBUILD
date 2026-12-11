@@ -1,9 +1,9 @@
 pkgname=wisper-flow-local
 pkgver=1.0.0
 pkgrel=1
-pkgdesc="100% local Wispr Flow clone with Rumble-2-Flash GPU ASR and native Omarchy/Hyprland integration"
+pkgdesc="Soto local voice typing with CPU and GPU speech recognition and native Omarchy/Hyprland integration"
 arch=('x86_64')
-url="https://github.com/local/wisper-flow"
+url="https://github.com/aihehye/soto"
 license=('Apache-2.0')
 depends=('wl-clipboard' 'pipewire' 'gtk3' 'nss' 'alsa-lib' 'vulkan-icd-loader')
 optdepends=(

@@ -430,7 +430,7 @@ export const HomePage: React.FC<HomePageProps> = ({
                     <button
                       type="button"
                       className="btn btn-sm"
-                      title="Edit 1–3 words to teach Wisper Flow a dictionary correction"
+                      title="Edit 1–3 words to teach Soto a dictionary correction"
                       onClick={() => openQuickFix(entry)}
                     >
                       <Pencil size={12} />

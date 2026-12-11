@@ -1,7 +1,7 @@
 {
   "name": "wisper-flow",
   "version": "1.0.0",
-  "description": "100% local, zero-LLM Wispr Flow clone powered by Cohere Transcribe 2 Nano (CrispASR, <400 MB RAM) or Rumble-2-Flash (Vulkan GPU) for Windows & Linux/Omarchy",
+  "description": "Soto brings local voice typing to Windows and Linux.",
   "main": "dist/main/index.js",
   "scripts": {
     "dev": "vite build && npm run build:main && electron .",
@@ -37,7 +37,7 @@
   },
   "build": {
     "appId": "com.wisperflow.local",
-    "productName": "Wisper Flow Local",
+    "productName": "Soto",
     "npmRebuild": false,
     "directories": {
       "output": "release"

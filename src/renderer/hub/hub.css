@@ -27,18 +27,11 @@
 }
 
 .hub-brand-mark {
-  width: 32px;
-  height: 32px;
-  border-radius: var(--r-md);
-  background: var(--accent);
-  color: var(--accent-fg);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-weight: 600;
-  font-size: 13px;
-  letter-spacing: -0.02em;
+  width: 34px;
+  height: 34px;
   flex-shrink: 0;
+  background: currentColor;
+  mask: url('../../../assets/icons/soto.svg') center / contain no-repeat;
 }
 
 .hub-brand-text {

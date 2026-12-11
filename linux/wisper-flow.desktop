@@ -1,5 +1,5 @@
 [Desktop Entry]
-Name=Wisper Flow Local
+Name=Soto
 GenericName=Local Voice Dictation
 Comment=100% local voice-to-text dictation powered by Rumble-2-Flash on GPU
 Exec=/usr/bin/wisper-flow %U

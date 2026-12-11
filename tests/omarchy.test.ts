@@ -91,7 +91,7 @@ describe('snippet generators', () => {
     const rule = generateOmarchyLuaWindowRule();
     assert.match(rule, /o\.window\(/);
     assert.match(rule, /class = "wisper-flow"/);
-    assert.match(rule, /title = "Wisper Flow HUD"/);
+    assert.match(rule, /title = "Soto HUD"/);
     assert.match(rule, /float = true/);
     assert.match(rule, /pin = true/);
     assert.match(rule, /no_initial_focus = true/);
