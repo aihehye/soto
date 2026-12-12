@@ -4,6 +4,8 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 // @ts-ignore Node --experimental-strip-types requires explicit .ts extension
 import { createDefaultSettings } from '../../shared/defaults.ts';
+// @ts-ignore Node --experimental-strip-types requires explicit .ts extension
+import { isPoisonedDictionaryEntry } from '../pipeline/correctionWatcher.ts';
 import type {
   AppSettings,
   DictionaryEntry,
@@ -298,6 +300,24 @@ export class AppDatabase {
     this.migrateHistoryTokenColumns();
     this.migrateHistoryCorpusColumns();
     this.migrateHistoryModeColumns();
+    this.pruneInvalidDictionaryEntries();
+  }
+
+  private pruneInvalidDictionaryEntries(): void {
+    const rows = this.db
+      .prepare('SELECT id, phrase, replacement FROM dictionary WHERE replacement IS NOT NULL')
+      .all() as Array<{ id: string; phrase: string; replacement: string | null }>;
+    const badIds = rows
+      .filter((r) => isPoisonedDictionaryEntry(r.phrase, r.replacement))
+      .map((r) => r.id);
+    if (badIds.length === 0) return;
+
+    const delStmt = this.db.prepare('DELETE FROM dictionary WHERE id = ?');
+    this.runInTransaction(() => {
+      for (const id of badIds) {
+        delStmt.run(id);
+      }
+    });
   }
 
   private migrateHistoryTokenColumns(): void {

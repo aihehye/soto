@@ -396,4 +396,48 @@ describe('runTextPipeline', () => {
       'Ask Sonnet, Maniteja, Maniteja, Omarchy, and subagent.'
     );
   });
+
+  it('blocks real-world phonetic false positives and generic window-title hijacks', () => {
+    const dictionary = [
+      makeDict('d1', 'Linux', null),
+      makeDict('d2', 'WhatsApp', null),
+      makeDict('d3', 'DirectX', null),
+      makeDict('d4', 'Haiku', null),
+      makeDict('d5', 'Gemini', null),
+      makeDict('d6', 'Sonnet', null),
+      makeDict('d7', 'Maniteja', null),
+      makeDict('d8', 'X Premium', null),
+      makeDict('d9', 'commenting gravity', 'on Antigravity'),
+    ];
+
+    const run = (text: string, contextTerms?: string[]) =>
+      runTextPipeline(text, {
+        dictionary,
+        snippets: [],
+        regexRules: [],
+        cleanup: makeCleanup(),
+        contextTerms,
+      }).finalOutput;
+
+    assert.equal(run('Make sure ten x improvement in lighting.'), 'Make sure ten x improvement in lighting.');
+    assert.equal(run("We have to find a way, that's the reason."), "We have to find a way, that's the reason.");
+    assert.equal(run('We have to I think focus on the training now.'), 'We have to I think focus on the training now.');
+    assert.equal(run('What three X uses generate.'), 'What three X uses generate.');
+    assert.equal(run('Why the heck neon is getting so much hacked.'), 'Why the heck neon is getting so much hacked.');
+    assert.equal(run('I want to crack JE means and test Gemma.'), 'I want to crack JE means and test Gemma.');
+    assert.equal(run('Get a module or synth in the meantime.'), 'Get a module or synth in the meantime.');
+    assert.equal(run('Check my T3 x profile and process native audio.'), 'Check my T3 x profile and process native audio.');
+
+    // Window-title words must not fuzzily overwrite normal prose
+    assert.equal(
+      run("Okay, why can't we be a better candidate and try to recreate all good ideas?", [
+        'Accent',
+        'Logo',
+        'Rebrand',
+        'Fine',
+        'Tune',
+      ]),
+      "Okay, why can't we be a better candidate and try to recreate all good ideas?"
+    );
+  });
 });

@@ -9,13 +9,18 @@ import { createDefaultSettings } from '../src/shared/defaults.ts';
 import { getQwenCorrectorModelPath } from '../src/main/asr/modelManager.ts';
 import {
   buildQwenCorrectorMessages,
+  diagnoseSafetyFilter,
   isQwenCorrectorEligible,
   QwenCorrectorRunner,
+  sanitizeRawLlmOutput,
   selectRelevantVocabulary,
   validateQwenCorrectionOutput,
   type QwenCorrectorRequest,
+  type QwenCorrectorResult,
 // @ts-ignore Node --experimental-strip-types requires explicit .ts extension
 } from '../src/main/pipeline/qwenCorrector.ts';
+// @ts-ignore Node --experimental-strip-types requires explicit .ts extension
+import { LlmEvalLogger } from '../src/main/pipeline/llmEvalLogger.ts';
 // @ts-ignore Node --experimental-strip-types requires explicit .ts extension
 import { AppDatabase } from '../src/main/storage/db.ts';
 // @ts-ignore Node --experimental-strip-types requires explicit .ts extension
@@ -34,7 +39,8 @@ function createStateMachineHarness(opts?: {
   asrText?: string;
   detectedLanguage?: string;
   neuralCleanup?: (req: HexCleanupRequest) => Promise<string>;
-  qwenCorrector?: (req: QwenCorrectorRequest) => Promise<string>;
+  qwenCorrector?: (req: QwenCorrectorRequest) => Promise<string | QwenCorrectorResult>;
+  llmEvalLogger?: Pick<LlmEvalLogger, 'logDictation' | 'logUserEdit'>;
 }) {
   const dir = createTempDir();
   const db = new AppDatabase(path.join(dir, 'flow.sqlite'), 'win32');
@@ -111,6 +117,7 @@ function createStateMachineHarness(opts?: {
     getSettings: () => db.getSettings(),
     neuralCleanup: opts?.neuralCleanup,
     qwenCorrector: opts?.qwenCorrector,
+    llmEvalLogger: opts?.llmEvalLogger,
     platform,
     asr,
     db,
@@ -148,7 +155,7 @@ describe('Qwen3.5 2B Corrector model selection & defaults', () => {
     assert.equal(createDefaultSettings('linux').qwenCorrectorEnabled, false);
   });
 
-  it('selects ONLY original Qwen3.5-2B-Q4_K_M.gguf and never FT or 0.8B', () => {
+  it('selects original Qwen3.5-2B or custom drop-in GGUF and never FT or 0.8B', () => {
     const dir = createTempDir();
     try {
       const modelDir = path.join(dir, 'models', 'qwen35-corrector');
@@ -158,6 +165,10 @@ describe('Qwen3.5 2B Corrector model selection & defaults', () => {
       fs.writeFileSync(path.join(modelDir, 'qwen35-2b-corrector-ft-q4_k_m.gguf'), 'stub-2b-ft');
 
       assert.equal(getQwenCorrectorModelPath(dir), null);
+
+      const custom4bPath = path.join(modelDir, 'Qwen3.5-4B-Q4_K_M.gguf');
+      fs.writeFileSync(custom4bPath, 'stub-4b');
+      assert.equal(getQwenCorrectorModelPath(dir), custom4bPath);
 
       const originalPath = path.join(modelDir, 'Qwen3.5-2B-Q4_K_M.gguf');
       fs.writeFileSync(originalPath, 'stub-2b-original');
@@ -189,16 +200,17 @@ describe('Qwen3.5 2B Corrector eligibility, vocabulary & guardrails', () => {
     assert.equal(selected.length, 3);
 
     const messages = buildQwenCorrectorMessages('run pie test', ['pytest'], ['T3Code']);
-    assert.equal(messages.length, 2);
+    assert.ok(messages.length >= 12);
     assert.equal(messages[0].role, 'system');
     assert.match(messages[0].content, /NEVER answer questions/);
     assert.match(messages[0].content, /Do NOT add markdown formatting, backticks, or quotes/);
     assert.match(messages[0].content, /\nVocabulary: pytest$/);
-    assert.equal(messages[1].content, 'Context vocabulary: T3Code\nTranscript: run pie test');
+    assert.equal(messages[messages.length - 1].role, 'user');
+    assert.equal(messages[messages.length - 1].content, 'Context vocabulary: T3Code\nTranscript: run pie test');
 
     const cachedOnly = buildQwenCorrectorMessages('run pie test', ['Soto App', 'pytest']);
     assert.match(cachedOnly[0].content, /\nVocabulary: pytest, Soto App$/);
-    assert.equal(cachedOnly[1].content, 'Transcript: run pie test');
+    assert.equal(cachedOnly[cachedOnly.length - 1].content, 'Transcript: run pie test');
   });
 
   it('validates surgical corrections and rejects unsafe outputs', () => {
@@ -344,16 +356,48 @@ describe('QwenCorrectorRunner lifecycle and failure fallbacks', () => {
     });
     assert.equal((capturedBody as { temperature?: unknown } | null)?.temperature, 0);
 
-    // Invalid output -> fallback
+    // Default mode bypasses safety filter for unfiltered eval while logging shadowFilterReason
     mode = 'invalid';
+    const unfilteredRes = await runner.correctDetailed({
+      text: 'Check the pie test results.',
+      language: 'English',
+      verbatim: false,
+      vocabularyTerms: ['pytest'],
+    });
+    assert.equal(unfilteredRes.status, 'applied');
+    assert.equal(unfilteredRes.text, 'Here is the corrected text: `pytest` is great!');
+    assert.equal(unfilteredRes.shadowFilterReason, 'assistant_chatter');
+
+    // Explicit bypassSafetyFilter: false still enforces legacy filter
+    const strictRunner = new QwenCorrectorRunner({
+      baseUrlOverride: 'http://127.0.0.1:19999',
+      fetchImpl: fakeFetch,
+      defaultTimeoutMs: 80,
+      bypassSafetyFilter: false,
+      resolvePaths: () => ({ binaryPath: 'fake-llama-server', modelPath: 'fake-Qwen3.5-2B-Q4_K_M.gguf' }),
+    });
     assert.equal(
-      await runner.correct({
+      await strictRunner.correct({
         text: 'Check the pie test results.',
         language: 'English',
         verbatim: false,
         vocabularyTerms: ['pytest'],
       }),
       'Check the pie test results.'
+    );
+    await strictRunner.stop();
+
+    // Control tokens & think blocks are still stripped cleanly
+    assert.equal(
+      sanitizeRawLlmOutput('hello world', '<think>hmm</think>Hello world.<|im_end|>'),
+      'Hello world.'
+    );
+    assert.equal(
+      diagnoseSafetyFilter(
+        'Tell Rahul wait no scratch that tell Hemanth tomorrow.',
+        'Tell Hemanth tomorrow.'
+      ).reason,
+      'too_short_55pct'
     );
 
     // HTTP 500 -> fallback
@@ -542,30 +586,69 @@ describe('DictationStateMachine Qwen3.5 2B end-to-end integration', () => {
     }
   });
 
-  it('runs Hex then Qwen cleanly without double dictionary replacement and falls back on Qwen failure', async () => {
+  it('runs phonetic dictionary before Qwen, skips Hex when Qwen succeeds, and falls back to Hex only on Qwen failure', async () => {
     const order: string[] = [];
+    let failQwen = false;
+    const evalDir = createTempDir();
+    const evalLogger = new LlmEvalLogger(evalDir);
     const h = createStateMachineHarness({
-      asrText: 'um check so toe results',
+      asrText: 'um open Oomachi and check so toe results',
+      llmEvalLogger: evalLogger,
       neuralCleanup: async (req) => {
         order.push(`hex:${req.text}`);
         return req.text.replace(/^um\s+/i, '');
       },
       qwenCorrector: async (req) => {
         order.push(`qwen:${req.text}`);
-        throw new Error('simulated qwen failure');
+        if (failQwen) {
+          throw new Error('simulated qwen failure');
+        }
+        return {
+          text: req.text.replace(/^um\s+/i, ''),
+          rawOutput: req.text.replace(/^um\s+/i, ''),
+          status: 'applied',
+          latencyMs: 120,
+          bootWaitMs: 0,
+          modelName: 'Qwen3.5-2B-Q4_K_M',
+          shadowFilterReason: null,
+        };
       },
     });
     try {
       h.db.updateSettings({ neuralCleanupEnabled: true, qwenCorrectorEnabled: true });
       h.db.upsertDictionary({ phrase: 'so toe', replacement: 'Soto', enabled: true });
+      h.db.upsertDictionary({ phrase: 'Omarchy', replacement: null, enabled: true });
+
+      // Happy path: both exact ("so toe" -> "Soto") and phonetic ("Oomachi" -> "Omarchy") ran BEFORE Qwen, and Hex did NOT run.
+      await h.runDictation();
+      assert.deepEqual(order, ['qwen:um open Omarchy and check Soto results']);
+      assert.equal(h.pasteCalls[0].text, 'open Omarchy and check Soto results');
+
+      // Failure path: Qwen throws -> Hex runs as fallback.
+      order.length = 0;
+      failQwen = true;
       await h.runDictation();
       assert.deepEqual(order, [
-        'hex:um check Soto results',
-        'qwen:check Soto results',
+        'qwen:um open Omarchy and check Soto results',
+        'hex:um open Omarchy and check Soto results',
       ]);
-      assert.equal(h.pasteCalls[0].text, 'check Soto results');
+      assert.equal(h.pasteCalls[1].text, 'open Omarchy and check Soto results');
+
+      await evalLogger.flush();
+      const logLines = fs
+        .readFileSync(evalLogger.filePath, 'utf8')
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line));
+      assert.equal(logLines.length, 2);
+      assert.equal(logLines[0].status, 'applied');
+      assert.equal(logLines[0].llmInput, 'um open Omarchy and check Soto results');
+      assert.equal(logLines[0].hexFallbackUsed, false);
+      assert.equal(logLines[1].status, 'error');
+      assert.equal(logLines[1].hexFallbackUsed, true);
     } finally {
       h.cleanup();
+      fs.rmSync(evalDir, { recursive: true, force: true });
     }
   });
 });

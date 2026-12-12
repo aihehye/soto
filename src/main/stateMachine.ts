@@ -4,7 +4,8 @@ import { DICTATION_DEBOUNCE_MS, DOUBLE_TAP_WINDOW_MS, MAX_RECORDING_STOP_MS, MAX
 // @ts-ignore Node --experimental-strip-types requires explicit .ts extension
 import { runTextPipeline, runTextPipelineWithPostProcessing, type TextPipelineOptions } from './pipeline/textPipeline.ts';
 import type { HexCleanupRequest } from './pipeline/hexCleanupRunner';
-import type { QwenCorrectorRequest } from './pipeline/qwenCorrector';
+import type { LlmEvalLogger } from './pipeline/llmEvalLogger';
+import type { QwenCorrectorRequest, QwenCorrectorResult } from './pipeline/qwenCorrector';
 // @ts-ignore Node --experimental-strip-types requires explicit .ts extension
 import { extractCorrectionsFromObservation, recordCorrectionSighting, scheduleCorrectionWatch, shouldAutoPromoteCorrection, type CorrectionCandidate } from './pipeline/correctionWatcher.ts';
 // @ts-ignore Node --experimental-strip-types requires explicit .ts extension
@@ -30,7 +31,8 @@ export interface StateMachineDeps {
   asr: AsrBackend;
   db: AppDatabase;
   neuralCleanup?: (request: HexCleanupRequest) => Promise<string>;
-  qwenCorrector?: (request: QwenCorrectorRequest) => Promise<string>;
+  qwenCorrector?: (request: QwenCorrectorRequest) => Promise<string | QwenCorrectorResult>;
+  llmEvalLogger?: Pick<LlmEvalLogger, 'logDictation' | 'logUserEdit'>;
   corpusStore?: Pick<CorpusStore, 'saveClip'>;
   sendHudState: (payload: HudPayload) => void;
   sendRecordCommand: (cmd: {
@@ -520,6 +522,12 @@ export class DictationStateMachine {
 
     if (correctedText && watch.historyId) {
       this.deps.db.setHistoryCorrectedText(watch.historyId, correctedText);
+      this.deps.llmEvalLogger?.logUserEdit({
+        historyId: watch.historyId,
+        appName: event.processName || watch.appName,
+        pastedText: watch.pastedText,
+        userCorrectedText: correctedText,
+      });
     }
 
     if (candidates.length > 0) {
@@ -1169,6 +1177,17 @@ export class DictationStateMachine {
       mode: 'dictation',
     });
     this.deps.onHistoryAdded(historyEntry);
+    if (trace.llmTrace && this.deps.llmEvalLogger) {
+      this.deps.llmEvalLogger.logDictation({
+        historyId: historyEntry.id,
+        appName: capturedApp.processName,
+        windowTitle: capturedApp.title,
+        asrRaw: rawText,
+        finalPasted: textToPaste,
+        e2eLatencyMs,
+        llmTrace: trace.llmTrace,
+      });
+    }
     const deferredOpus = this.pendingCorpusBySession.get(activeSessionId);
     if (deferredOpus) {
       this.pendingCorpusBySession.delete(activeSessionId);
@@ -1238,6 +1257,12 @@ export class DictationStateMachine {
           onCorrectedText: ({ historyId, correctedText }) => {
             if (this.disposed || !historyId) return;
             this.deps.db.setHistoryCorrectedText(historyId, correctedText);
+            this.deps.llmEvalLogger?.logUserEdit({
+              historyId,
+              appName: capturedApp.processName,
+              pastedText: textToPaste,
+              userCorrectedText: correctedText,
+            });
           },
         },
         (candidate) => {

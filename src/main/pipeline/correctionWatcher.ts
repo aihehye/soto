@@ -136,7 +136,37 @@ export function isGluedBoundaryArtifact(phrase: string, replacement: string): bo
     return true;
   }
 
+  // Capitalized neighbor glued directly onto a capitalized stopword/greeting ("YouTubeHey", "HomeSo")
+  if (
+    r.length > p.length &&
+    r.endsWith(p) &&
+    /^[A-Z]/.test(p) &&
+    STOPWORDS.has(pLower) &&
+    /^[A-Za-z]{2,20}$/.test(r.slice(0, r.length - p.length))
+  ) {
+    return true;
+  }
+
   return false;
+}
+
+/**
+ * Returns true if a stored dictionary replacement is clearly an auto-learned
+ * UI/paste corruption artifact (glued boundary, UI placeholder, single-char
+ * prefix typo, or URL) that should be pruned.
+ */
+export function isPoisonedDictionaryEntry(phrase: string, replacement: string | null): boolean {
+  if (!replacement) return false;
+  const p = phrase.trim();
+  const r = replacement.trim();
+  if (!p || !r) return false;
+  return (
+    isUiPlaceholderNoise(p) ||
+    isUiPlaceholderNoise(r) ||
+    isSingleCharPrefixAccident(p, r) ||
+    isGluedBoundaryArtifact(p, r) ||
+    /^https?:\/\//i.test(r)
+  );
 }
 
 function isContraction(word: string): boolean {

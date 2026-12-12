@@ -337,6 +337,19 @@ export interface HudPayload {
   palette?: OmarchyPalette | null;
 }
 
+export interface PipelineLlmTrace {
+  input: string;
+  rawOutput: string | null;
+  output: string;
+  status: string;
+  latencyMs: number;
+  bootWaitMs: number;
+  modelName: string;
+  shadowFilterReason: string | null;
+  errorMessage?: string;
+  hexFallbackUsed: boolean;
+}
+
 export interface PipelineTrace {
   input: string;
   afterPrefixStrip: string;
@@ -348,6 +361,7 @@ export interface PipelineTrace {
   matchedDictionaryIds: string[];
   matchedSnippetIds: string[];
   appliedRegexRuleIds: string[];
+  llmTrace?: PipelineLlmTrace;
 }
 
 export interface AudioDeviceOption {

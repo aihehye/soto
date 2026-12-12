@@ -1311,15 +1311,15 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           <div className="setting-row">
             <div className="setting-info">
               <label className="setting-label" htmlFor="qwen-corrector-enabled">
-                Surgical English ASR Correction (Original Qwen3.5-2B)
+                Local LLM Cleanup &amp; Word Correction ({qwenStatus?.modelName || 'Qwen3.5-2B'})
               </label>
               <div className="setting-desc" id="qwen-corrector-description">
-                Optional local pass using original Qwen3.5-2B-Q4_K_M in non-thinking mode via loopback llama-server.
-                Preserves wording, names, numbers, questions, and code; skips verbatim and snippets.
+                Runs local llama-server alone (replaces Hex when enabled) for contextual word corrections and filler/self-correction removal.
+                Safety filter is currently bypassed for evaluation; logs to llm-eval.jsonl (run npm run llm:report).
                 {qwenStatus?.runtimePresent === false && ' Local llama-server binary not found.'}
-                {qwenStatus?.runtimePresent !== false && qwenStatus?.modelPresent === false && ' Original Qwen3.5-2B-Q4_K_M.gguf not found in models/qwen35-corrector.'}
+                {qwenStatus?.runtimePresent !== false && qwenStatus?.modelPresent === false && ' No .gguf model found in models/qwen35-corrector.'}
                 {qwenStatus?.worker === 'ready' && qwenStatus.activeDeviceName && ` Running on ${qwenStatus.activeDeviceName}.`}
-                {qwenStatus?.worker === 'unhealthy' && ' Falling back to standard cleanup until available.'}
+                {qwenStatus?.worker === 'unhealthy' && ' Falling back to Hex / standard cleanup until available.'}
                 {qwenConnectionError && ` ${qwenConnectionError}`}
               </div>
             </div>

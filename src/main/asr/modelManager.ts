@@ -234,8 +234,29 @@ export function getCohereNanoModelPath(customResourcesDir?: string): string | nu
   return findResourceFile(ARTIFACTS_META.cohereNano.relativePath, customResourcesDir);
 }
 
+const EXCLUDED_CORRECTOR_MODEL_RE = /(?:^|[-_.])(?:0\.8b|ft)(?:[-_.]|$)/i;
+
 export function getQwenCorrectorModelPath(customResourcesDir?: string): string | null {
-  return findResourceFile(ARTIFACTS_META.qwenCorrector.relativePath, customResourcesDir);
+  const exact = findResourceFile(ARTIFACTS_META.qwenCorrector.relativePath, customResourcesDir);
+  if (exact) return exact;
+
+  for (const dir of getCandidateResourceDirs(customResourcesDir)) {
+    const modelDir = path.join(dir, 'models', 'qwen35-corrector');
+    try {
+      const entries = fs
+        .readdirSync(modelDir, { withFileTypes: true })
+        .filter((e) => e.isFile() && /\.gguf$/i.test(e.name) && !EXCLUDED_CORRECTOR_MODEL_RE.test(e.name))
+        .map((e) => path.join(modelDir, e.name))
+        .filter(isNonEmptyFile)
+        .sort((a, b) => a.localeCompare(b));
+      if (entries.length > 0) {
+        return entries[0];
+      }
+    } catch {
+      // Directory missing or unreadable
+    }
+  }
+  return null;
 }
 
 export function downloadCohereNanoModel(onProgress: (p: DownloadProgress) => void): Promise<void> {

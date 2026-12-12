@@ -485,6 +485,33 @@ test('preprocessWavForAsr matches multi-pass speech preprocessing and rejects si
   assert.ok(durSec >= 1.5 && durSec <= 2.1, `Expected compacted duration ~1.74s, got ${durSec}s`);
 });
 
+test('preprocessWavForAsr preserves soft speech and pauses on low-SNR (~10 dB) recordings', () => {
+  const sr = 16000;
+  // Simulate ~10 dB SNR: steady 500 Hz room floor (~200 amp -> ~141 RMS) + soft speech (~520 amp -> ~368 RMS, ratio ~2.6x)
+  const noiseA = makeSineSamples(sr, 0.8, 500, 200);
+  const softSpeech1 = makeSineSamples(sr, 0.6, 440, 520);
+  const pause = makeSineSamples(sr, 1.2, 500, 200);
+  const softSpeech2 = makeSineSamples(sr, 0.6, 520, 520);
+  const noiseB = makeSineSamples(sr, 0.8, 500, 200);
+
+  const combined = new Int16Array(
+    noiseA.length + softSpeech1.length + pause.length + softSpeech2.length + noiseB.length
+  );
+  let off = 0;
+  for (const part of [noiseA, softSpeech1, pause, softSpeech2, noiseB]) {
+    combined.set(part, off);
+    off += part.length;
+  }
+
+  const res = preprocessWavForAsr(encodePcm16MonoWav(combined, sr), { micProfile: 'quiet' });
+  assert.equal(res.hasSpeech, true);
+  assert.equal(res.chunks.length, 1);
+
+  // Should NOT compact internal pause or aggressively clip head/tail on low-SNR clips
+  const durSec = decodeMonoWavSamples(res.chunks[0]).samples.length / sr;
+  assert.ok(durSec >= 2.6, `Expected low-SNR audio preserved (>= 2.6s), got ${durSec}s`);
+});
+
 test('pickBestGpuDevice prefers CUDA over Vulkan and parseCrispDiagnosticsDevices selects RTX over iGPU', () => {
   const llamaSample = [
     '  Vulkan0: Intel(R) Graphics',

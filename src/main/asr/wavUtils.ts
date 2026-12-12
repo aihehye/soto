@@ -33,7 +33,11 @@ export const LOW_SHELF_FREQ_HZ = 240;
 export const LOW_SHELF_GAIN_DB = -4;
 export const HIGH_SHELF_FREQ_HZ = 1400;
 export const HIGH_SHELF_GAIN_DB = 8;
+export const LOW_SNR_HIGH_SHELF_GAIN_DB = 3;
 export const ADAPTIVE_NOISE_FLOOR_MULTIPLIER = 2.2;
+export const LOW_SNR_NOISE_FLOOR_MULTIPLIER = 1.55;
+export const LOW_SNR_RATIO_THRESHOLD = 4.5; // ~13 dB p90/p15 ratio
+export const LOW_SNR_NOISE_FLOOR_MIN = 30;
 export const ADAPTIVE_RMS_THRESHOLD_CAP = 1800;
 export const MIN_ACTIVE_SPEECH_MS = 140; // Require >= 7 x 20ms active frames
 
@@ -211,7 +215,7 @@ export function applyHighPassWav(wavBuf: Buffer, cutoffHz = HIGH_PASS_CUTOFF_HZ)
 export function applySpeechEqSamples(
   samples: Int16Array,
   sampleRate: number,
-  options?: { includeHighPass?: boolean }
+  options?: { includeHighPass?: boolean; highShelfGainDb?: number }
 ): Int16Array {
   if (samples.length === 0 || sampleRate <= 0) {
     return new Int16Array(samples);
@@ -227,7 +231,8 @@ export function applySpeechEqSamples(
   const lowShelf = makeLowShelfBiquad(sampleRate, LOW_SHELF_FREQ_HZ, LOW_SHELF_GAIN_DB);
   if (lowShelf) processBiquadInPlace(buf, lowShelf);
 
-  const highShelf = makeHighShelfBiquad(sampleRate, HIGH_SHELF_FREQ_HZ, HIGH_SHELF_GAIN_DB);
+  const highShelfGain = options?.highShelfGainDb ?? HIGH_SHELF_GAIN_DB;
+  const highShelf = makeHighShelfBiquad(sampleRate, HIGH_SHELF_FREQ_HZ, highShelfGain);
   if (highShelf) processBiquadInPlace(buf, highShelf);
 
   return float64ToInt16Protected(buf);
@@ -782,10 +787,22 @@ function analyzeAlreadyHighPassedFrames(
   samples: Int16Array,
   sampleRate: number,
   baseThreshold: number
-): { effectiveThreshold: number; activeFlags: boolean[] } {
+): {
+  effectiveThreshold: number;
+  activeFlags: boolean[];
+  noiseFloor: number;
+  speechP90: number;
+  isLowSnr: boolean;
+} {
   const numSamples = samples.length;
   if (numSamples === 0 || sampleRate <= 0) {
-    return { effectiveThreshold: baseThreshold, activeFlags: [] };
+    return {
+      effectiveThreshold: baseThreshold,
+      activeFlags: [],
+      noiseFloor: 0,
+      speechP90: 0,
+      isLowSnr: false,
+    };
   }
 
   const frameLen = Math.max(1, Math.floor(sampleRate * 0.02)); // 20 ms frames
@@ -812,10 +829,19 @@ function analyzeAlreadyHighPassedFrames(
 
   const sortedFloor = (floorCandidates.length > 0 ? floorCandidates : frameRms).slice().sort((a, b) => a - b);
   const p15Idx = Math.min(sortedFloor.length - 1, Math.floor((sortedFloor.length - 1) * 0.15));
+  const p90Idx = Math.min(sortedFloor.length - 1, Math.floor((sortedFloor.length - 1) * 0.9));
   const noiseFloor = sortedFloor[p15Idx] ?? 0;
+  const speechP90 = sortedFloor[p90Idx] ?? 0;
+  const snrRatio = noiseFloor > 0 ? speechP90 / noiseFloor : Infinity;
+  // Detect genuine low-SNR speech (room/fan noise close to soft speech) while rejecting flat steady noise.
+  const isLowSnr =
+    noiseFloor >= LOW_SNR_NOISE_FLOOR_MIN &&
+    snrRatio >= 1.45 &&
+    snrRatio < LOW_SNR_RATIO_THRESHOLD;
+  const multiplier = isLowSnr ? LOW_SNR_NOISE_FLOOR_MULTIPLIER : ADAPTIVE_NOISE_FLOOR_MULTIPLIER;
   const effectiveThreshold = Math.max(
     baseThreshold,
-    Math.min(ADAPTIVE_RMS_THRESHOLD_CAP, Math.round(noiseFloor * ADAPTIVE_NOISE_FLOOR_MULTIPLIER))
+    Math.min(ADAPTIVE_RMS_THRESHOLD_CAP, Math.round(noiseFloor * multiplier))
   );
 
   const activeFlags = new Array<boolean>(numFrames);
@@ -823,7 +849,7 @@ function analyzeAlreadyHighPassedFrames(
     activeFlags[i] = frameRms[i] >= effectiveThreshold;
   }
 
-  return { effectiveThreshold, activeFlags };
+  return { effectiveThreshold, activeFlags, noiseFloor, speechP90, isLowSnr };
 }
 
 function splitSamplesIntoChunks(
@@ -909,7 +935,7 @@ export function preprocessWavForAsr(
 
   const rmsThreshold = getSilenceRmsThreshold(options.micProfile ?? 'quiet');
   const hpSamples = applyHighPassFilter(rawSamples, sampleRate, HIGH_PASS_CUTOFF_HZ);
-  const { activeFlags } = analyzeAlreadyHighPassedFrames(hpSamples, sampleRate, rmsThreshold);
+  const { activeFlags, isLowSnr } = analyzeAlreadyHighPassedFrames(hpSamples, sampleRate, rmsThreshold);
   const numFrames = activeFlags.length;
   const minActiveFrames = Math.ceil(MIN_ACTIVE_SPEECH_MS / 20);
 
@@ -928,8 +954,10 @@ export function preprocessWavForAsr(
   }
 
   const frameLen = Math.max(1, Math.floor(sampleRate * 0.02));
-  const keepHeadMs = options.keepHeadMs ?? 80;
-  const keepTailMs = options.keepTailMs ?? 110;
+  const baseHeadMs = options.keepHeadMs ?? 80;
+  const baseTailMs = options.keepTailMs ?? 110;
+  const keepHeadMs = isLowSnr ? Math.max(baseHeadMs, 160) : baseHeadMs;
+  const keepTailMs = isLowSnr ? Math.max(baseTailMs, 240) : baseTailMs;
   const firstActiveSample = firstActiveFrame * frameLen;
   const lastActiveSample = Math.min(hpSamples.length - 1, (lastActiveFrame + 1) * frameLen - 1);
   const padBefore = Math.floor((sampleRate * keepHeadMs) / 1000);
@@ -945,7 +973,8 @@ export function preprocessWavForAsr(
   const requestedFadeSamples = Math.floor((sampleRate * fadeMs) / 1000);
 
   let workingSamples: Int16Array = hpSamples.subarray(trimStart, trimEnd);
-  if (workingSamples.length > minPauseSamples) {
+  // On low-SNR audio, avoid aggressive internal silence compaction that can slice quiet consonants.
+  if (!isLowSnr && workingSamples.length > minPauseSamples) {
     const segments: Array<{ start: number; end: number; fadeOut: number; fadeIn: number }> = [];
     let cursorSample = trimStart;
     let compactedAny = false;
@@ -1014,7 +1043,10 @@ export function preprocessWavForAsr(
     }
   }
 
-  const eqSamples = applySpeechEqSamples(workingSamples, sampleRate, { includeHighPass: false });
+  const eqSamples = applySpeechEqSamples(workingSamples, sampleRate, {
+    includeHighPass: false,
+    highShelfGainDb: isLowSnr ? LOW_SNR_HIGH_SHELF_GAIN_DB : HIGH_SHELF_GAIN_DB,
+  });
   const chunks = splitSamplesIntoChunks(
     eqSamples,
     sampleRate,

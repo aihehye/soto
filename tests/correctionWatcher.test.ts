@@ -183,6 +183,7 @@ describe('extractCorrectionCandidates', () => {
     assert.deepEqual(extractCorrectionCandidates('you can try this', 'anything.you can try this'), []);
     assert.deepEqual(extractCorrectionCandidates('carbon copy this', 'carbon.have copy this'), []);
     assert.deepEqual(extractCorrectionCandidates('Hey there friend', 'pressHey there friend'), []);
+    assert.deepEqual(extractCorrectionCandidates('Hey there friend', 'YouTubeHey there friend'), []);
     assert.deepEqual(extractCorrectionCandidates('Compared to before', 'evenCompared to before'), []);
 
     const real = extractCorrectionsFromObservation({

@@ -45,12 +45,12 @@ const SPEECH_RMS_THRESHOLD = 0.014;
 const BAR_COUNT = 10;
 
 export const PRE_ROLL_MS = 250;
-export const TAIL_DRAIN_MS = 150;
-export const TAIL_DRAIN_MIN_MS = 24;
-export const TAIL_DRAIN_PREFLIGHT_CHECK_MS = 16;
-export const TAIL_DRAIN_SILENCE_MS = 40;
+export const TAIL_DRAIN_MS = 180;
+export const TAIL_DRAIN_MIN_MS = 60;
+export const TAIL_DRAIN_PREFLIGHT_CHECK_MS = 40;
+export const TAIL_DRAIN_SILENCE_MS = 110;
 export const TAIL_DRAIN_POLL_MS = 12;
-export const PREFLIGHT_SILENCE_MS = 140;
+export const PREFLIGHT_SILENCE_MS = 260;
 export const PREFLIGHT_MIN_SPEECH_MS = 220;
 export const PREFLIGHT_COOLDOWN_MS = 650;
 const TAIL_SPEECH_PEAK_FLOOR = 0.014;

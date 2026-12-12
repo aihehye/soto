@@ -18,6 +18,7 @@ import type { AsrBackend, AsrStartOptions, TranscribeRequest, TranscribeResult }
 import { registerIpcHandlers } from './ipcHandlers';
 import { HexCleanupModelManager } from './pipeline/hexCleanupModelManager';
 import { HexCleanupRunner } from './pipeline/hexCleanupRunner';
+import { LlmEvalLogger } from './pipeline/llmEvalLogger';
 import { QwenCorrectorRunner } from './pipeline/qwenCorrector';
 import { createPlatformBridge } from './platform';
 import { applyOmarchySetup } from './platform/omarchy';
@@ -354,6 +355,7 @@ async function bootstrap(): Promise<void> {
       hubWindow.webContents.send(IPC.EVENT_QWEN_CORRECTOR_STATUS, status);
     }
   };
+  const llmEvalLogger = isSmokeBoot ? undefined : new LlmEvalLogger(app.getPath('userData'));
   const qwenCorrectorRunner = new QwenCorrectorRunner({
     onStatusChange: publishQwenCorrectorStatus,
     getInitialVocabulary: () =>
@@ -411,11 +413,10 @@ async function bootstrap(): Promise<void> {
       .catch((err) => {
         console.warn('[Main] ASR prewarm warning:', err instanceof Error ? err.message : err);
       });
-    if (s.neuralCleanupEnabled) {
-      void hexCleanupRunner.startIfReady();
-    }
     if (s.qwenCorrectorEnabled) {
       void qwenCorrectorRunner.startIfReady(s.gpuDeviceId);
+    } else if (s.neuralCleanupEnabled) {
+      void hexCleanupRunner.startIfReady();
     }
   };
 
@@ -437,7 +438,8 @@ async function bootstrap(): Promise<void> {
   stateMachine = new DictationStateMachine({
     getSettings: () => db!.getSettings(),
     neuralCleanup: (request) => hexCleanupRunner.cleanup(request),
-    qwenCorrector: (request) => qwenCorrectorRunner.correct(request),
+    qwenCorrector: (request) => qwenCorrectorRunner.correctDetailed(request),
+    llmEvalLogger,
     onPrewarmWorkers: () => workerIdleController.markActive(),
     onDictationIdle: () => workerIdleController.markIdle(),
     platform,

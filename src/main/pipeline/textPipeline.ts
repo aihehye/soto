@@ -1,10 +1,11 @@
 // @ts-ignore Node --experimental-strip-types requires explicit .ts extension
 import { COMMON_ENGLISH_WORDS } from './typoFixer.ts';
 import type { HexCleanupRequest } from './hexCleanupRunner';
-import type { QwenCorrectorRequest } from './qwenCorrector';
+import type { QwenCorrectorRequest, QwenCorrectorResult } from './qwenCorrector';
 import type {
   CleanupOptions,
   DictionaryEntry,
+  PipelineLlmTrace,
   PipelineTrace,
   RegexRuleEntry,
   SnippetEntry,
@@ -187,6 +188,8 @@ function applyDeterministicCleanup(
 const EXTRA_COMMON_SINGLE_WORDS = new Set([
   'newer', 'opens', 'older', 'sized', 'sizes', 'stays', 'timed', 'typed', 'waits', 'wider',
   'winds', 'wings', 'wires', 'pulse', 'snot', 'snout', 'sonata', 'senator',
+  'accounts', 'accent', 'audio', 'candidate', 'gemma', 'hack', 'hacked', 'heck',
+  'logo', 'meantime', 'rebrand', 'recreate', 'selfish', 'synth',
 ]);
 
 function isCommonEnglishWord(rawWord: string): boolean {
@@ -254,10 +257,13 @@ function isCommonEnglishWord(rawWord: string): boolean {
 
 interface PhoneticTarget {
   id?: string;
+  source: 'dictionary' | 'context';
   replacement: string;
   normalized: string;
   skeleton: string;
   wordCount: number;
+  firstWord: string;
+  lastWord: string;
   firstWordSkeleton: string;
   lastWordSkeleton: string;
   startsWithVowel: boolean;
@@ -429,26 +435,50 @@ function scorePhoneticMatch(
 
   const skelDist = weightedEditDistance(spanSkel, tgtSkel);
   const skelSim = 1 - skelDist / maxSkelLen;
+  const rawDist = weightedEditDistance(spanNorm, target.normalized);
+  const rawSim = 1 - rawDist / maxNormLen;
+
+  // Active window-title context terms must only snap exact-skeleton 1-edit single-word typos
+  // (e.g. "Antigravty" -> "Antigravity", "Neonn" -> "Neon") and never fuzzily hijack unrelated English phrases.
+  if (target.source === 'context') {
+    if (spanWords.length !== 1) return 0;
+    return skelDist === 0 && rawDist <= 1 ? 0.92 : 0;
+  }
 
   // Exact consonant skeleton match
   if (skelDist === 0) {
-    if (tgtSkel.length <= 2) {
-      const rawDist = weightedEditDistance(spanNorm, target.normalized);
-      if (rawDist > 2) return 0;
+    if (tgtSkel.length <= 2 && rawDist > 2) {
+      return 0;
+    }
+    if (tgtSkel.length <= 3 && rawSim < 0.45) {
+      return 0;
     }
     return 0.96;
   }
 
   // Multi-word target where first OR last word is already a phonetic hit
   // (e.g. "D3 code" -> "T3Code", "traffic card" -> "graphics card")
+  // Require the remaining word to also be reasonably close so "x profile" never becomes "X Premium".
   if (target.wordCount >= 2 && spanWords.length >= 2) {
     const firstSkel = toPhoneticSkeleton(spanWords[0]);
     if (firstSkel && firstSkel === target.firstWordSkeleton && skelSim >= 0.65) {
-      return Math.min(0.95, skelSim + 0.12);
+      const restSpan = spanWords.slice(1).join('').toLowerCase().replace(/[^a-z0-9]/g, '');
+      const restTgt = target.lastWord.toLowerCase().replace(/[^a-z0-9]/g, '');
+      const restMax = Math.max(restSpan.length, restTgt.length);
+      const restRawSim = restMax > 0 ? 1 - weightedEditDistance(restSpan, restTgt) / restMax : 0;
+      if (restRawSim >= 0.45) {
+        return Math.min(0.95, skelSim + 0.12);
+      }
     }
     const lastSkel = toPhoneticSkeleton(spanWords[spanWords.length - 1]);
     if (lastSkel && lastSkel === target.lastWordSkeleton && skelSim >= 0.6) {
-      return Math.min(0.95, skelSim + 0.15);
+      const leadSpan = spanWords[0].toLowerCase().replace(/[^a-z0-9]/g, '');
+      const leadTgt = target.firstWord.toLowerCase().replace(/[^a-z0-9]/g, '');
+      const leadMax = Math.max(leadSpan.length, leadTgt.length);
+      const leadRawSim = leadMax > 0 ? 1 - weightedEditDistance(leadSpan, leadTgt) / leadMax : 0;
+      if (leadRawSim >= 0.45) {
+        return Math.min(0.95, skelSim + 0.15);
+      }
     }
   }
 
@@ -461,7 +491,7 @@ function scorePhoneticMatch(
     }
   }
 
-  // High consonant-skeleton similarity with edge/vowel-class confirmation
+  // High consonant-skeleton similarity with edge/vowel-class confirmation and raw-character guard
   const spanStartsVowel = VOWEL_RE.test(spanNorm[0] ?? '');
   const startsSame =
     spanSkel[0] === tgtSkel[0] ||
@@ -472,15 +502,15 @@ function scorePhoneticMatch(
 
   if (tgtSkel.length <= 3) {
     // Short target skeletons (e.g. "Sonnet" -> "snt") must not match endsSame-only shifts like "agent" ("jnt")
-    if (startsSame && skelSim >= 0.85) {
+    if (startsSame && skelSim >= 0.85 && rawSim >= 0.48) {
       return skelSim;
     }
   } else {
-    if (skelSim >= 0.72 && startsSame && endsSame) {
+    if (skelSim >= 0.72 && startsSame && endsSame && rawSim >= 0.48) {
       return skelSim;
     }
 
-    if (skelSim >= 0.75 && (startsSame || endsSame)) {
+    if (skelSim >= 0.78 && (startsSame || endsSame) && rawSim >= 0.52) {
       return skelSim;
     }
   }
@@ -490,33 +520,32 @@ function scorePhoneticMatch(
     const cleanSpan = spanNorm.replace(/gh/g, '');
     const cleanTgt = target.normalized.replace(/gh/g, '');
     const cleanMax = Math.max(cleanSpan.length, cleanTgt.length);
-    const rawSim = 1 - weightedEditDistance(cleanSpan, cleanTgt) / cleanMax;
-    if (rawSim >= 0.45 || (spanWords.length >= 2 && spanSkel.startsWith(tgtSkel))) {
+    const cleanRawSim = 1 - weightedEditDistance(cleanSpan, cleanTgt) / cleanMax;
+    if (
+      cleanRawSim >= 0.48 ||
+      (spanWords.length >= 2 && tgtSkel.length === 2 && spanSkel.startsWith(tgtSkel) && cleanRawSim >= 0.3)
+    ) {
       return 0.76;
     }
   }
 
   // Longer / multi-word phonetic approximations (e.g. "Stoornet" -> "Sonnet", "such patient" -> "subagent")
-  if (skelSim >= 0.6 && startsSame && endsSame) {
-    const rawSim = 1 - weightedEditDistance(spanNorm, target.normalized) / maxNormLen;
-    if (rawSim >= 0.45) {
-      return 0.74;
-    }
+  if (skelSim >= 0.6 && startsSame && endsSame && rawSim >= 0.48) {
+    return 0.74;
   }
 
   // 2-word phonetic mishearing of a 1-word technical term where leading consonant shifts (e.g. "tree checks" -> "regex")
   if (
     spanWords.length >= 2 &&
-    skelSim >= 0.6 &&
+    target.wordCount === 1 &&
+    skelSim >= 0.75 &&
     endsSame &&
     spanSkel.length >= 4 &&
     tgtSkel.length >= 4 &&
-    spanSkel.slice(0, 2).includes(tgtSkel[0])
+    spanSkel.slice(0, 2).includes(tgtSkel[0]) &&
+    rawSim >= 0.3
   ) {
-    const rawSim = 1 - weightedEditDistance(spanNorm, target.normalized) / maxNormLen;
-    if (rawSim >= 0.35) {
-      return 0.73;
-    }
+    return 0.73;
   }
 
   return 0;
@@ -531,7 +560,7 @@ function applyPhoneticDictionaryMatching(
   const targets: PhoneticTarget[] = [];
   const seenTargets = new Set<string>();
 
-  const addTarget = (raw: string, id?: string, minLen = 5) => {
+  const addTarget = (raw: string, source: 'dictionary' | 'context', id?: string, minLen = 5) => {
     const replacement = raw.trim();
     if (!replacement) return;
     const normalized = replacement.toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -543,10 +572,13 @@ function applyPhoneticDictionaryMatching(
     const words = replacement.split(/[\s-]+/).filter(Boolean);
     targets.push({
       id,
+      source,
       replacement,
       normalized,
       skeleton,
       wordCount: words.length,
+      firstWord: words[0] ?? replacement,
+      lastWord: words[words.length - 1] ?? replacement,
       firstWordSkeleton: words.length > 0 ? toPhoneticSkeleton(words[0]) : skeleton,
       lastWordSkeleton: words.length > 0 ? toPhoneticSkeleton(words[words.length - 1]) : skeleton,
       startsWithVowel: VOWEL_RE.test(normalized[0] ?? ''),
@@ -556,12 +588,12 @@ function applyPhoneticDictionaryMatching(
   for (const entry of dictionary) {
     if (!entry.enabled) continue;
     const targetWord = entry.replacement?.trim() || entry.phrase.trim();
-    addTarget(targetWord, entry.id, 5);
+    addTarget(targetWord, 'dictionary', entry.id, 5);
   }
 
   if (contextTerms) {
     for (const term of contextTerms) {
-      addTarget(term, undefined, 4);
+      addTarget(term, 'context', undefined, 4);
     }
   }
 
@@ -614,7 +646,7 @@ function applyPhoneticDictionaryMatching(
       i + 1 < tokens.length &&
       tokens[i].core.length > 0 &&
       tokens[i + 1].core.length > 0 &&
-      !/[.!?;:\n]/.test(tokens[i].trail) &&
+      !/[,.!?;:\n]/.test(tokens[i].trail) &&
       !/[\r\n]/.test(text.slice(tokens[i].end, tokens[i + 1].start))
     ) {
       const twoWords = [tokens[i].core, tokens[i + 1].core];
@@ -739,7 +771,7 @@ export interface PostProcessingOptions {
   verbatim: boolean;
   neuralCleanupStyle: HexCleanupRequest['style'];
   hexCleanup?: (request: HexCleanupRequest) => Promise<string>;
-  qwenCorrector?: (request: QwenCorrectorRequest) => Promise<string>;
+  qwenCorrector?: (request: QwenCorrectorRequest) => Promise<string | QwenCorrectorResult>;
   signal?: AbortSignal;
 }
 
@@ -752,6 +784,7 @@ export async function runTextPipelineWithPostProcessing(
   const { exactMatch, afterPrefixStrip } = prepared;
   let text = afterPrefixStrip;
   let preMatchedDictionaryIds: Set<string> | undefined;
+  let llmTrace: PipelineLlmTrace | undefined;
   const language = post.language.trim().replace(/^English$/i, 'en');
   if (
     !exactMatch &&
@@ -760,10 +793,16 @@ export async function runTextPipelineWithPostProcessing(
     /^en(?:[-_]|$)/i.test(language) &&
     (post.hexCleanup || post.qwenCorrector)
   ) {
-    // Apply exact dictionary replacements once before Hex/Qwen so they see canonical
-    // protected terms instead of raw misheard trigger phrases and never double-apply.
+    // Run BOTH exact and phonetic dictionary matching BEFORE the LLM/Hex so the neural
+    // pass always sees canonical names/terms instead of raw misheard spellings and never double-applies.
     preMatchedDictionaryIds = new Set<string>();
     text = applyExactDictionaryReplacements(text, opts.dictionary, preMatchedDictionaryIds);
+    text = applyPhoneticDictionaryMatching(
+      text,
+      opts.dictionary,
+      opts.contextTerms,
+      preMatchedDictionaryIds
+    );
 
     const dictionaryVocabTerms = new Set(
       opts.dictionary
@@ -788,7 +827,93 @@ export async function runTextPipelineWithPostProcessing(
     ]);
     qwenProtectedTerms.delete('');
 
-    if (post.hexCleanup && !post.signal?.aborted) {
+    if (post.qwenCorrector && !post.signal?.aborted) {
+      // Single-AI mode: when the local LLM is enabled, run it alone and only fall back
+      // to Hex ONNX if the LLM fails, times out, or returns an error.
+      const llmInput = text;
+      let llmSucceeded = false;
+      const t0 = Date.now();
+      try {
+        const res = await post.qwenCorrector({
+          text: llmInput,
+          language,
+          verbatim: post.verbatim,
+          vocabularyTerms: [...dictionaryVocabTerms],
+          dynamicVocabularyTerms: [...dynamicContextTerms],
+          protectedTerms: [...qwenProtectedTerms],
+          signal: post.signal,
+        });
+        if (typeof res === 'string') {
+          if (res.trim()) {
+            text = res;
+            llmSucceeded = true;
+          }
+          llmTrace = {
+            input: llmInput,
+            rawOutput: res,
+            output: text,
+            status: res.trim() === llmInput.trim() ? 'unchanged' : res.trim() ? 'applied' : 'empty',
+            latencyMs: Date.now() - t0,
+            bootWaitMs: 0,
+            modelName: 'local-llm',
+            shadowFilterReason: null,
+            hexFallbackUsed: false,
+          };
+        } else {
+          if (res.text.trim()) {
+            text = res.text;
+          }
+          llmSucceeded = res.status === 'applied' || res.status === 'unchanged' || res.status === 'skipped';
+          llmTrace = {
+            input: llmInput,
+            rawOutput: res.rawOutput,
+            output: text,
+            status: res.status,
+            latencyMs: res.latencyMs,
+            bootWaitMs: res.bootWaitMs,
+            modelName: res.modelName,
+            shadowFilterReason: res.shadowFilterReason,
+            errorMessage: res.errorMessage,
+            hexFallbackUsed: false,
+          };
+        }
+      } catch (err) {
+        llmTrace = {
+          input: llmInput,
+          rawOutput: null,
+          output: llmInput,
+          status: 'error',
+          latencyMs: Date.now() - t0,
+          bootWaitMs: 0,
+          modelName: 'local-llm',
+          shadowFilterReason: null,
+          errorMessage: err instanceof Error ? err.message : String(err),
+          hexFallbackUsed: false,
+        };
+      }
+
+      if (!llmSucceeded && post.hexCleanup && !post.signal?.aborted) {
+        try {
+          const cleaned = await post.hexCleanup({
+            language,
+            style: post.neuralCleanupStyle,
+            verbatim: post.verbatim,
+            text,
+            asrFamily: 'qwen3',
+            protectedTerms: hexProtectedTerms,
+          });
+          if (cleaned.trim()) {
+            text = cleaned;
+            if (llmTrace) {
+              llmTrace.hexFallbackUsed = true;
+              llmTrace.output = text;
+            }
+          }
+        } catch {
+          // Continue through the existing text rules when Hex fallback fails.
+        }
+      }
+    } else if (post.hexCleanup && !post.signal?.aborted) {
       try {
         const cleaned = await post.hexCleanup({
           language,
@@ -803,25 +928,12 @@ export async function runTextPipelineWithPostProcessing(
         // Continue through the existing text rules when Hex cleanup fails.
       }
     }
-
-    if (post.qwenCorrector && !post.signal?.aborted) {
-      try {
-        const corrected = await post.qwenCorrector({
-          text,
-          language,
-          verbatim: post.verbatim,
-          vocabularyTerms: [...dictionaryVocabTerms],
-          dynamicVocabularyTerms: [...dynamicContextTerms],
-          protectedTerms: [...qwenProtectedTerms],
-          signal: post.signal,
-        });
-        if (corrected.trim()) text = corrected;
-      } catch {
-        // Gracefully fall back to prior text when Qwen correction fails.
-      }
-    }
   }
-  return finishTextPipeline(rawAsrText, opts, prepared, text, preMatchedDictionaryIds);
+  const trace = finishTextPipeline(rawAsrText, opts, prepared, text, preMatchedDictionaryIds);
+  if (llmTrace) {
+    trace.llmTrace = llmTrace;
+  }
+  return trace;
 }
 
 export async function runTextPipelineWithNeuralCleanup(
@@ -909,12 +1021,15 @@ function finishTextPipeline(
     }
 
     // Step 3b: Vowel-stripped consonant-skeleton phonetic fuzzy matcher for Dictionary targets & active window context.
-    afterDictionaryAndInlineSnippets = applyPhoneticDictionaryMatching(
-      afterDictionaryAndInlineSnippets,
-      opts.dictionary,
-      opts.contextTerms,
-      matchedDictionaryIds
-    );
+    // Skipped if already applied before neural/LLM post-processing so it never clobbers LLM fixes.
+    if (!preMatchedDictionaryIds) {
+      afterDictionaryAndInlineSnippets = applyPhoneticDictionaryMatching(
+        afterDictionaryAndInlineSnippets,
+        opts.dictionary,
+        opts.contextTerms,
+        matchedDictionaryIds
+      );
+    }
   }
 
   // Step 4: Ordered user Regex Rules.

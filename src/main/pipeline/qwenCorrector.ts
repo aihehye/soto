@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { promisify } from 'node:util';
 // @ts-ignore Node --experimental-strip-types requires explicit .ts extension
@@ -14,6 +15,29 @@ export const DEFAULT_QWEN_CORRECTOR_TIMEOUT_MS = 2500;
 const HEALTH_POLL_INTERVAL_MS = 50;
 const STARTUP_TIMEOUT_MS = 60_000;
 
+export type QwenCorrectorStatusKind =
+  | 'applied'
+  | 'unchanged'
+  | 'skipped'
+  | 'empty'
+  | 'timed_out'
+  | 'aborted'
+  | 'http_error'
+  | 'error'
+  | 'rejected_by_filter';
+
+export interface QwenCorrectorResult {
+  text: string;
+  rawOutput: string | null;
+  status: QwenCorrectorStatusKind;
+  latencyMs: number;
+  bootWaitMs: number;
+  modelName: string;
+  /** Diagnostic: what the legacy safety filter WOULD have flagged (or null if it would pass). */
+  shadowFilterReason: string | null;
+  errorMessage?: string;
+}
+
 export interface QwenCorrectorRequest {
   text: string;
   language: string;
@@ -28,6 +52,11 @@ export interface QwenCorrectorRequest {
 export interface QwenCorrectorRunnerOptions {
   resourcesDir?: string;
   defaultTimeoutMs?: number;
+  /**
+   * When true (default for unfiltered evaluation), bypasses the legacy safety filter
+   * and only strips raw model control tokens while logging shadow filter diagnostics.
+   */
+  bypassSafetyFilter?: boolean;
   onStatusChange?: (status: QwenCorrectorStatus) => void;
   /** Optional provider for stable dictionary vocabulary to pre-warm KV prefix cache on boot. */
   getInitialVocabulary?: () => string[];
@@ -40,15 +69,58 @@ export interface QwenCorrectorRunnerOptions {
 }
 
 const SYSTEM_PROMPT = [
-  'You are a surgical English ASR transcript corrector.',
-  'Fix ONLY clear speech-recognition errors: misheard words, homophones, split or merged technical terms, capitalization of known vocabulary or proper nouns, and obvious missing punctuation.',
-  'Use the exact spelling from Vocabulary when it clearly matches a misheard word or phrase.',
-  'Preserve the speaker\'s exact wording, sentence order, tone, questions, names, numbers, dates, units, URLs, file paths, CLI commands, and code identifiers.',
-  'NEVER answer questions, paraphrase, expand, summarize, explain, duplicate words, or add commentary.',
+  'You clean raw speech-to-text transcripts.',
+  'Do TWO things:',
+  '1) Fix clear speech-recognition and phonetic word errors using context and Vocabulary (e.g. misheard homophones, split or merged terms, proper-noun casing, obvious punctuation).',
+  '2) Remove spoken fillers (um, uh, like, basically), stutters, repeated words, false starts, and self-corrections (e.g. "wait no", "actually no", "scratch that"), keeping only what the speaker actually meant to say.',
+  'Preserve the speaker\'s tone, meaning, questions, names, numbers, dates, units, URLs, file paths, CLI commands, and code identifiers.',
+  'NEVER answer questions, add new facts, explain, or add commentary.',
   'Do NOT add markdown formatting, backticks, or quotes.',
-  'If the transcript is already accurate or you are unsure, return it unchanged.',
-  'Output ONLY the corrected transcript text.',
+  'Output ONLY the cleaned transcript text.',
 ].join(' ');
+
+const FEW_SHOT_TURNS: ReadonlyArray<{ role: 'user' | 'assistant'; content: string }> = [
+  {
+    role: 'user',
+    content: 'Transcript: Check the pie test results on port 8080.',
+  },
+  {
+    role: 'assistant',
+    content: 'Check the pytest results on port 8080.',
+  },
+  {
+    role: 'user',
+    content: 'Transcript: The ideal time limit is fine, I just want words collections.',
+  },
+  {
+    role: 'assistant',
+    content: 'The idle time limit is fine, I just want word corrections.',
+  },
+  {
+    role: 'user',
+    content: 'Transcript: Um send it to Rahul, wait no scratch that, send it to Hemanth tomorrow.',
+  },
+  {
+    role: 'assistant',
+    content: 'Send it to Hemanth tomorrow.',
+  },
+  {
+    role: 'user',
+    content: 'Transcript: Like I basically um want to remove the safety filter for a few days.',
+  },
+  {
+    role: 'assistant',
+    content: 'I want to remove the safety filter for a few days.',
+  },
+  {
+    role: 'user',
+    content: 'Transcript: Should we bump the context window to 4096?',
+  },
+  {
+    role: 'assistant',
+    content: 'Should we bump the context window to 4096?',
+  },
+];
 
 const ASSISTANT_CHATTER_RE =
   /^(?:here(?:'s| is)\s+(?:the\s+)?(?:corrected|revised|cleaned|updated)|corrected(?:\s+transcript)?\s*:|transcript\s*:|output\s*:|sure[,!:\s]|certainly[,!:\s]|of course[,!:\s]|i(?:'m| am)\s+sorry|i\s+can(?:not|'t)\b|as\s+an\s+ai\b)/i;
@@ -193,7 +265,7 @@ export function buildQwenCorrectorMessages(
   text: string,
   vocabularyTerms: readonly string[],
   dynamicVocabularyTerms?: readonly string[]
-): Array<{ role: 'system' | 'user'; content: string }> {
+): Array<{ role: 'system' | 'user' | 'assistant'; content: string }> {
   const allStable = normalizeVocabTerms(vocabularyTerms);
   const stableSorted = [...allStable].sort((a, b) =>
     a.localeCompare(b, 'en', { sensitivity: 'base' })
@@ -202,7 +274,7 @@ export function buildQwenCorrectorMessages(
   const cachedKeys = new Set(cachedVocab.map((t) => t.toLowerCase()));
 
   // Overflow dictionary terms (>80) + active window title terms stay in the user turn
-  // so the system prompt + core dictionary prefix remains 100% KV-cache hot.
+  // so the system prompt + core dictionary + few-shot prefix remains 100% KV-cache hot.
   const overflowPool = [
     ...stableSorted.slice(MAX_CACHED_SYSTEM_VOCAB),
     ...(dynamicVocabularyTerms ?? []),
@@ -222,6 +294,7 @@ export function buildQwenCorrectorMessages(
 
   return [
     { role: 'system', content: systemContent },
+    ...FEW_SHOT_TURNS,
     { role: 'user', content: userContent },
   ];
 }
@@ -245,25 +318,21 @@ function stripTrailingPunct(token: string): string {
   return token.replace(/[.,!?;:)\]]+$/g, '');
 }
 
-export function validateQwenCorrectionOutput(
-  input: string,
-  rawOutput: string,
-  protectedTerms?: readonly string[]
-): string | null {
+/**
+ * Minimal technical cleanup applied even when the safety filter is bypassed:
+ * strips control tokens / think blocks and outer wrapping quotes if input was unquoted.
+ */
+export function sanitizeRawLlmOutput(input: string, rawOutput: string): string | null {
   const inputTrimmed = input.trim();
   if (!inputTrimmed) return null;
 
-  let out = rawOutput.trim();
+  let out = rawOutput
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .replace(/<\/?think>/gi, '')
+    .replace(/(?:<\|im_end\|>|<\|endoftext\|>)+$/g, '')
+    .trim();
   if (!out) return null;
 
-  // Reject any thinking tag leakage.
-  if (/<\/?think>/i.test(out)) return null;
-
-  // Strip special end-of-turn markers if leaked.
-  out = out.replace(/(?:<\|im_end\|>|<\|endoftext\|>)+$/g, '').trim();
-  if (!out) return null;
-
-  // Strip a single outer pair of wrapping quotes ONLY if the input wasn't wrapped in them.
   const inputDoubleQuoted = inputTrimmed.startsWith('"') && inputTrimmed.endsWith('"');
   const inputSingleQuoted = inputTrimmed.startsWith("'") && inputTrimmed.endsWith("'");
   if (
@@ -283,47 +352,82 @@ export function validateQwenCorrectionOutput(
   ) {
     out = out.slice(1, -1).trim();
   }
-  if (!out) return null;
+  return out || null;
+}
 
-  // Fast-path: identical output is always valid.
-  if (out === inputTrimmed) return out;
+/**
+ * Runs the legacy strict safety filter and returns the rejection reason string,
+ * or null if the output would have passed. Used both by validateQwenCorrectionOutput
+ * and as a shadow diagnostic during unfiltered evaluation.
+ */
+export function diagnoseSafetyFilter(
+  input: string,
+  rawOutput: string,
+  protectedTerms?: readonly string[]
+): { sanitized: string | null; reason: string | null } {
+  const inputTrimmed = input.trim();
+  if (!inputTrimmed) return { sanitized: null, reason: 'empty_input' };
 
-  // Reject assistant meta-chatter / refusals unless input started the same way.
+  let out = rawOutput.trim();
+  if (!out) return { sanitized: null, reason: 'empty_output' };
+
+  if (/<\/?think>/i.test(out)) return { sanitized: null, reason: 'think_tag_leak' };
+
+  out = out.replace(/(?:<\|im_end\|>|<\|endoftext\|>)+$/g, '').trim();
+  if (!out) return { sanitized: null, reason: 'empty_after_strip' };
+
+  const inputDoubleQuoted = inputTrimmed.startsWith('"') && inputTrimmed.endsWith('"');
+  const inputSingleQuoted = inputTrimmed.startsWith("'") && inputTrimmed.endsWith("'");
+  if (
+    !inputDoubleQuoted &&
+    out.startsWith('"') &&
+    out.endsWith('"') &&
+    out.length >= 2 &&
+    !out.slice(1, -1).includes('"')
+  ) {
+    out = out.slice(1, -1).trim();
+  } else if (
+    !inputSingleQuoted &&
+    out.startsWith("'") &&
+    out.endsWith("'") &&
+    out.length >= 2 &&
+    !out.slice(1, -1).includes("'")
+  ) {
+    out = out.slice(1, -1).trim();
+  }
+  if (!out) return { sanitized: null, reason: 'empty_after_unquote' };
+
+  if (out === inputTrimmed) return { sanitized: out, reason: null };
+
   if (ASSISTANT_CHATTER_RE.test(out) && !ASSISTANT_CHATTER_RE.test(inputTrimmed)) {
-    return null;
+    return { sanitized: out, reason: 'assistant_chatter' };
   }
 
-  // Reject added markdown backticks / code fences if input had none.
   if (!inputTrimmed.includes('`') && out.includes('`')) {
-    return null;
+    return { sanitized: out, reason: 'markdown_backticks' };
   }
 
-  // Reject multi-line expansion if input was single-line.
   if (!inputTrimmed.includes('\n') && out.includes('\n')) {
-    return null;
+    return { sanitized: out, reason: 'newline_added' };
   }
 
-  // Protect questions from being answered or turned into statements.
   if (inputTrimmed.endsWith('?')) {
-    if (!out.endsWith('?')) return null;
+    if (!out.endsWith('?')) return { sanitized: out, reason: 'question_mark_dropped' };
     const lastQ = out.lastIndexOf('?');
-    if (lastQ < out.length - 1) return null;
+    if (lastQ < out.length - 1) return { sanitized: out, reason: 'question_answered' };
   }
 
-  // Length ratio sanity bounds.
   const maxAllowedLen = Math.max(Math.ceil(inputTrimmed.length * 1.45) + 20, 64);
-  if (out.length > maxAllowedLen) return null;
+  if (out.length > maxAllowedLen) return { sanitized: out, reason: 'too_long' };
   if (inputTrimmed.length >= 12 && out.length < Math.floor(inputTrimmed.length * 0.55)) {
-    return null;
+    return { sanitized: out, reason: 'too_short_55pct' };
   }
 
-  // Protect all numeric tokens present in input.
   const inputNumbers = extractMatches(inputTrimmed, NUMBER_TOKEN_RE);
   for (const num of inputNumbers) {
-    if (!out.includes(num)) return null;
+    if (!out.includes(num)) return { sanitized: out, reason: `number_changed:${num}` };
   }
 
-  // Protect URLs, file paths, snake_case, camelCase code identifiers, and CLI flags.
   const protectedCodeTokens = [
     ...extractMatches(inputTrimmed, URL_RE).map(stripTrailingPunct),
     ...extractMatches(inputTrimmed, WIN_PATH_RE).map(stripTrailingPunct),
@@ -334,11 +438,10 @@ export function validateQwenCorrectionOutput(
   ];
   for (const tok of protectedCodeTokens) {
     if (tok && !out.includes(tok)) {
-      return null;
+      return { sanitized: out, reason: `code_token_changed:${tok}` };
     }
   }
 
-  // Protect terms that already appeared verbatim (case-insensitive) in input (e.g. inline snippet triggers, canonical dictionary terms).
   if (protectedTerms && protectedTerms.length > 0) {
     const outLower = out.toLowerCase();
     for (const rawTerm of protectedTerms) {
@@ -346,15 +449,14 @@ export function validateQwenCorrectionOutput(
       if (term.length < 3) continue;
       const re = new RegExp(`(?<![\\p{L}\\p{N}_])${escapeRegExp(term)}(?![\\p{L}\\p{N}_])`, 'iu');
       if (re.test(inputTrimmed) && !outLower.includes(term.toLowerCase())) {
-        return null;
+        return { sanitized: out, reason: `protected_term_dropped:${term}` };
       }
     }
   }
 
-  // Word-level retention check to prevent paraphrasing or answering questions.
   const inWords = inputTrimmed.split(/\s+/).map(normalizeWord).filter(Boolean);
   const outWords = out.split(/\s+/).map(normalizeWord).filter(Boolean);
-  if (outWords.length === 0) return null;
+  if (outWords.length === 0) return { sanitized: out, reason: 'no_words' };
 
   if (inWords.length >= 4) {
     const outSet = new Set(outWords);
@@ -364,7 +466,6 @@ export function validateQwenCorrectionOutput(
         retained++;
         continue;
       }
-      // Allow surgical fixes (e.g., "sooto" -> "Soto", "pie"+"test" -> "pytest") where a similar or containing token exists.
       const hasCloseMatch = outWords.some(
         (ow) =>
           (w.length >= 3 && (ow.includes(w) || w.includes(ow))) ||
@@ -375,16 +476,33 @@ export function validateQwenCorrectionOutput(
       }
     }
     if (retained / inWords.length < 0.55) {
-      return null;
+      return { sanitized: out, reason: 'word_retention_below_55pct' };
     }
   }
 
-  return out;
+  return { sanitized: out, reason: null };
+}
+
+export function validateQwenCorrectionOutput(
+  input: string,
+  rawOutput: string,
+  protectedTerms?: readonly string[]
+): string | null {
+  const { sanitized, reason } = diagnoseSafetyFilter(input, rawOutput, protectedTerms);
+  return reason === null ? sanitized : null;
+}
+
+export function computeCorrectorTimeoutMs(text: string, baseTimeoutMs = DEFAULT_QWEN_CORRECTOR_TIMEOUT_MS): number {
+  const extraChars = Math.max(0, text.trim().length - 250);
+  if (extraChars === 0) return baseTimeoutMs;
+  const scaled = baseTimeoutMs + Math.ceil(extraChars / 100) * 500;
+  return Math.min(8000, scaled);
 }
 
 export class QwenCorrectorRunner {
   private readonly resourcesDir?: string;
   private readonly defaultTimeoutMs: number;
+  private readonly bypassSafetyFilter: boolean;
   private readonly onStatusChange: (status: QwenCorrectorStatus) => void;
   private readonly getInitialVocabulary?: () => string[];
   private readonly resolvePathsFn: () => { binaryPath: string | null; modelPath: string | null };
@@ -406,11 +524,13 @@ export class QwenCorrectorRunner {
     chosenDeviceId: string | null;
   } | null = null;
   private activeRequestAborts = new Set<AbortController>();
+  private warmAbortController: AbortController | null = null;
   private status: QwenCorrectorStatus;
 
   constructor(options?: QwenCorrectorRunnerOptions) {
     this.resourcesDir = options?.resourcesDir;
     this.defaultTimeoutMs = options?.defaultTimeoutMs ?? DEFAULT_QWEN_CORRECTOR_TIMEOUT_MS;
+    this.bypassSafetyFilter = options?.bypassSafetyFilter ?? true;
     this.onStatusChange = options?.onStatusChange ?? (() => {});
     this.getInitialVocabulary = options?.getInitialVocabulary;
     this.fetchImpl = options?.fetchImpl ?? fetch;
@@ -424,7 +544,9 @@ export class QwenCorrectorRunner {
 
     const { binaryPath, modelPath } = this.resolvePathsFn();
     this.status = {
-      modelName: ARTIFACTS_META.qwenCorrector.modelName,
+      modelName: modelPath
+        ? path.basename(modelPath, path.extname(modelPath))
+        : ARTIFACTS_META.qwenCorrector.modelName,
       modelPresent: modelPath !== null,
       runtimePresent: binaryPath !== null,
       worker: this.baseUrlOverride ? 'ready' : 'idle',
@@ -441,6 +563,9 @@ export class QwenCorrectorRunner {
       const { binaryPath, modelPath } = this.resolvePathsFn();
       this.status = {
         ...this.status,
+        modelName: modelPath
+          ? path.basename(modelPath, path.extname(modelPath))
+          : ARTIFACTS_META.qwenCorrector.modelName,
         runtimePresent: binaryPath !== null,
         modelPresent: modelPath !== null,
       };
@@ -482,6 +607,9 @@ export class QwenCorrectorRunner {
 
     const { binaryPath, modelPath } = this.resolvePathsFn();
     this.updateStatus({
+      modelName: modelPath
+        ? path.basename(modelPath, path.extname(modelPath))
+        : ARTIFACTS_META.qwenCorrector.modelName,
       runtimePresent: binaryPath !== null,
       modelPresent: modelPath !== null,
     });
@@ -578,7 +706,11 @@ export class QwenCorrectorRunner {
       String(port),
       '--no-webui',
       '-c',
-      '1024',
+      '4096',
+      '-ctk',
+      'q8_0',
+      '-ctv',
+      'q8_0',
       '-b',
       '512',
       '-ub',
@@ -598,7 +730,7 @@ export class QwenCorrectorRunner {
       '--spec-type',
       'ngram-simple',
       '--spec-ngram-simple-size-n',
-      '1',
+      '3',
       '--spec-ngram-simple-size-m',
       '64',
       '--spec-ngram-simple-min-hits',
@@ -705,23 +837,41 @@ export class QwenCorrectorRunner {
     throw new Error('Timed out waiting for Qwen corrector llama-server /health');
   }
 
+  private cancelWarmup(): void {
+    if (this.warmAbortController) {
+      try {
+        this.warmAbortController.abort();
+      } catch {
+        // Ignore
+      }
+      this.warmAbortController = null;
+    }
+  }
+
   private async warmPrefix(baseUrl: string, vocabularyTerms: readonly string[]): Promise<void> {
+    this.cancelWarmup();
+    const ac = new AbortController();
+    this.warmAbortController = ac;
     try {
       const messages = buildQwenCorrectorMessages('hello', vocabularyTerms);
       await this.fetchImpl(`${baseUrl}/v1/chat/completions`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        signal: AbortSignal.timeout(10_000),
+        signal: AbortSignal.any([ac.signal, AbortSignal.timeout(10_000)]),
         body: JSON.stringify({
           messages,
           temperature: 0,
-          max_tokens: 4,
+          max_tokens: 2,
           cache_prompt: true,
           chat_template_kwargs: { enable_thinking: false },
         }),
       });
     } catch {
-      // Non-fatal: next real dictation will populate KV cache normally
+      // Non-fatal: aborted by real dictation or timed out; next dictation populates KV cache.
+    } finally {
+      if (this.warmAbortController === ac) {
+        this.warmAbortController = null;
+      }
     }
   }
 
@@ -747,6 +897,7 @@ export class QwenCorrectorRunner {
     this.retryAfter = 0;
     this.failures = 0;
 
+    this.cancelWarmup();
     for (const ac of this.activeRequestAborts) {
       try {
         ac.abort();
@@ -776,14 +927,48 @@ export class QwenCorrectorRunner {
   }
 
   async correct(request: QwenCorrectorRequest): Promise<string> {
-    if (!isQwenCorrectorEligible(request) || request.signal?.aborted) {
-      return request.text;
+    const detailed = await this.correctDetailed(request);
+    return detailed.text;
+  }
+
+  async correctDetailed(request: QwenCorrectorRequest): Promise<QwenCorrectorResult> {
+    const startedAt = Date.now();
+    const modelName = this.status.modelName;
+
+    if (!isQwenCorrectorEligible(request)) {
+      return {
+        text: request.text,
+        rawOutput: null,
+        status: 'skipped',
+        latencyMs: 0,
+        bootWaitMs: 0,
+        modelName,
+        shadowFilterReason: null,
+      };
     }
 
-    const timeoutMs = request.timeoutMs ?? this.defaultTimeoutMs;
+    if (request.signal?.aborted) {
+      return {
+        text: request.text,
+        rawOutput: null,
+        status: 'aborted',
+        latencyMs: 0,
+        bootWaitMs: 0,
+        modelName,
+        shadowFilterReason: null,
+      };
+    }
+
+    // Never let a background dummy warmup block a real dictation on --parallel 1.
+    this.cancelWarmup();
+
+    const timeoutMs =
+      request.timeoutMs ?? computeCorrectorTimeoutMs(request.text, this.defaultTimeoutMs);
     const deadlineAt = Date.now() + timeoutMs;
+    let bootWaitMs = 0;
 
     if ((this.status.worker !== 'ready' || !this.baseUrl) && !this.baseUrlOverride) {
+      const bootStart = Date.now();
       const startPromise = this.startIfReady(this.lastGpuDeviceId);
       const waitBudget = Math.max(0, deadlineAt - Date.now());
       if (waitBudget > 0) {
@@ -801,22 +986,44 @@ export class QwenCorrectorRunner {
           request.signal?.addEventListener('abort', onAbort, { once: true });
           startPromise.then(finish, () => finish(false));
         });
+        bootWaitMs = Date.now() - bootStart;
+        // Cancel any warmup that startInternal might have kicked off right as it became ready.
+        this.cancelWarmup();
         if (!booted || request.signal?.aborted) {
-          return request.text;
+          return {
+            text: request.text,
+            rawOutput: null,
+            status: request.signal?.aborted ? 'aborted' : 'timed_out',
+            latencyMs: Date.now() - startedAt,
+            bootWaitMs,
+            modelName: this.status.modelName,
+            shadowFilterReason: null,
+            errorMessage: request.signal?.aborted ? 'aborted' : 'worker boot wait timed out',
+          };
         }
       }
     }
 
     const baseUrl = this.baseUrl;
     if (this.status.worker !== 'ready' || !baseUrl) {
-      return request.text;
+      return {
+        text: request.text,
+        rawOutput: null,
+        status: 'error',
+        latencyMs: Date.now() - startedAt,
+        bootWaitMs,
+        modelName: this.status.modelName,
+        shadowFilterReason: null,
+        errorMessage: this.status.errorMessage ?? 'worker not ready',
+      };
     }
 
     const remainingTimeoutMs = Math.max(250, deadlineAt - Date.now());
     const localAbort = new AbortController();
     this.activeRequestAborts.add(localAbort);
 
-    const signals: AbortSignal[] = [localAbort.signal, AbortSignal.timeout(remainingTimeoutMs)];
+    const timeoutSignal = AbortSignal.timeout(remainingTimeoutMs);
+    const signals: AbortSignal[] = [localAbort.signal, timeoutSignal];
     if (request.signal) {
       signals.push(request.signal);
     }
@@ -827,7 +1034,7 @@ export class QwenCorrectorRunner {
       request.vocabularyTerms,
       request.dynamicVocabularyTerms
     );
-    const maxTokens = Math.min(512, Math.max(32, Math.ceil(request.text.length / 2.2) + 24));
+    const maxTokens = Math.min(1024, Math.max(32, Math.ceil(request.text.length / 2.0) + 32));
     const body: Record<string, unknown> = {
       messages,
       temperature: 0,
@@ -848,7 +1055,16 @@ export class QwenCorrectorRunner {
       });
 
       if (!res.ok) {
-        return request.text;
+        return {
+          text: request.text,
+          rawOutput: null,
+          status: 'http_error',
+          latencyMs: Date.now() - startedAt,
+          bootWaitMs,
+          modelName: this.status.modelName,
+          shadowFilterReason: null,
+          errorMessage: `HTTP ${res.status}`,
+        };
       }
 
       const data = (await res.json()) as {
@@ -856,17 +1072,66 @@ export class QwenCorrectorRunner {
       };
       const rawContent = data.choices?.[0]?.message?.content;
       if (typeof rawContent !== 'string') {
-        return request.text;
+        return {
+          text: request.text,
+          rawOutput: null,
+          status: 'empty',
+          latencyMs: Date.now() - startedAt,
+          bootWaitMs,
+          modelName: this.status.modelName,
+          shadowFilterReason: null,
+        };
       }
 
-      const validated = validateQwenCorrectionOutput(
-        request.text,
-        rawContent,
-        request.protectedTerms
-      );
-      return validated ?? request.text;
-    } catch {
-      return request.text;
+      const shadow = diagnoseSafetyFilter(request.text, rawContent, request.protectedTerms);
+      const sanitized = sanitizeRawLlmOutput(request.text, rawContent);
+      if (!sanitized) {
+        return {
+          text: request.text,
+          rawOutput: rawContent,
+          status: 'empty',
+          latencyMs: Date.now() - startedAt,
+          bootWaitMs,
+          modelName: this.status.modelName,
+          shadowFilterReason: shadow.reason,
+        };
+      }
+
+      if (!this.bypassSafetyFilter && shadow.reason !== null) {
+        return {
+          text: request.text,
+          rawOutput: rawContent,
+          status: 'rejected_by_filter',
+          latencyMs: Date.now() - startedAt,
+          bootWaitMs,
+          modelName: this.status.modelName,
+          shadowFilterReason: shadow.reason,
+        };
+      }
+
+      const unchanged = sanitized === request.text.trim();
+      return {
+        text: sanitized,
+        rawOutput: rawContent,
+        status: unchanged ? 'unchanged' : 'applied',
+        latencyMs: Date.now() - startedAt,
+        bootWaitMs,
+        modelName: this.status.modelName,
+        shadowFilterReason: shadow.reason,
+      };
+    } catch (err) {
+      const timedOut = timeoutSignal.aborted && !request.signal?.aborted;
+      const aborted = Boolean(request.signal?.aborted || localAbort.signal.aborted);
+      return {
+        text: request.text,
+        rawOutput: null,
+        status: timedOut ? 'timed_out' : aborted ? 'aborted' : 'error',
+        latencyMs: Date.now() - startedAt,
+        bootWaitMs,
+        modelName: this.status.modelName,
+        shadowFilterReason: null,
+        errorMessage: err instanceof Error ? err.message : String(err),
+      };
     } finally {
       this.activeRequestAborts.delete(localAbort);
     }

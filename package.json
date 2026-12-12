@@ -14,6 +14,7 @@
     "generate:assets": "node scripts/generate-assets.mjs",
     "download:model": "node scripts/download-model.mjs",
     "smoke:gpu": "node scripts/smoke-test-gpu.mjs",
+    "llm:report": "node scripts/analyze-llm-eval.mjs",
     "typecheck": "tsc --noEmit",
     "test": "node --experimental-strip-types --test tests/*.test.ts"
   },
