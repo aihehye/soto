@@ -335,6 +335,7 @@ export interface HudPayload {
   audioLevels?: number[]; // 10 normalized values 0..1
   recordingStartedAt?: number;
   palette?: OmarchyPalette | null;
+  theme?: ThemeMode;
 }
 
 export interface PipelineLlmTrace {

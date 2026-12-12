@@ -447,8 +447,8 @@ async function bootstrap(): Promise<void> {
     db,
     corpusStore,
     sendHudState: (payload) => {
-      const enriched = { ...payload, palette: latestPalette };
       const settings = db!.getSettings();
+      const enriched = { ...payload, palette: latestPalette, theme: settings.theme };
       if (hudController) {
         const shouldShow =
           enriched.state !== 'hidden' ||
@@ -733,6 +733,7 @@ async function bootstrap(): Promise<void> {
               hudController?.window.webContents.send(IPC.EVENT_HUD_STATE, {
                 ...stateMachine.getCurrentPayload(),
                 palette: latestPalette,
+                theme: db?.getSettings().theme,
               });
             }
           });
@@ -744,6 +745,7 @@ async function bootstrap(): Promise<void> {
             hudController?.window.webContents.send(IPC.EVENT_HUD_STATE, {
               ...stateMachine.getCurrentPayload(),
               palette: latestPalette,
+              theme: db?.getSettings().theme,
             });
           }
         },

@@ -196,6 +196,17 @@ export function registerIpcHandlers(ctx: AppRuntimeContext): void {
       }
     }
 
+    if (prev.theme !== next.theme) {
+      const hudWin = ctx.getHudController()?.window;
+      if (hudWin && !hudWin.isDestroyed() && !hudWin.webContents.isDestroyed()) {
+        hudWin.webContents.send(IPC.EVENT_HUD_STATE, {
+          ...ctx.stateMachine.getCurrentPayload(),
+          palette: ctx.getLatestPalette(),
+          theme: next.theme,
+        });
+      }
+    }
+
     broadcastSettingsUpdate(next);
   };
 
@@ -511,6 +522,7 @@ export function registerIpcHandlers(ctx: AppRuntimeContext): void {
   ipcMain.handle(IPC.HUD_GET_STATE, () => ({
     ...ctx.stateMachine.getCurrentPayload(),
     palette: ctx.getLatestPalette(),
+    theme: ctx.db.getSettings().theme,
   }));
 
   ipcMain.handle(IPC.HUD_MOUSE_ENTER, () => {

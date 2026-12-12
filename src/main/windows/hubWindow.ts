@@ -13,12 +13,12 @@ export interface HubWindowOptions {
 export function createHubWindow(opts: HubWindowOptions): BrowserWindow {
   const win = new BrowserWindow({
     title: 'Soto',
-    width: 1080,
-    height: 740,
-    minWidth: 840,
-    minHeight: 580,
+    width: 920,
+    height: 720,
+    minWidth: 660,
+    minHeight: 540,
     show: false,
-    backgroundColor: '#0a0a0a',
+    backgroundColor: '#000000',
     icon: opts.iconPath,
     autoHideMenuBar: true,
     webPreferences: {

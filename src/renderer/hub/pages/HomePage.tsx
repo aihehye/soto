@@ -1,25 +1,17 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import {
-  Check,
-  ChevronDown,
-  ChevronUp,
-  Clock,
-  ClipboardPaste,
-  Copy,
-  Flame,
-  Gauge,
-  Keyboard,
-  Mic,
-  Pencil,
-  Search,
-  Trash2,
-  Type,
-} from 'lucide-react';
-import type { AppSettings, HistoryEntry, OmarchyEnvironment, UsageStats } from '@shared/types';
+import { Check, Search } from 'lucide-react';
+import type {
+  AppSettings,
+  HistoryEntry,
+  ModelStatus,
+  OmarchyEnvironment,
+  UsageStats,
+} from '@shared/types';
 
 interface HomePageProps {
   stats: UsageStats;
   settings: AppSettings;
+  modelStatus?: ModelStatus | null;
   omarchyEnv: OmarchyEnvironment | null;
   onStatsChanged: () => void;
 }
@@ -33,17 +25,31 @@ function formatTimeSaved(minutes: number): string {
   return mins > 0 ? `${hrs}h ${mins}m` : `${hrs}h`;
 }
 
-function formatTimestamp(iso: string): string {
+function formatMarginTime(iso: string): { primary: string; secondary?: string } {
   const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return iso;
+  if (Number.isNaN(date.getTime())) return { primary: iso };
   const now = new Date();
   const sameDay =
     date.getFullYear() === now.getFullYear() &&
     date.getMonth() === now.getMonth() &&
     date.getDate() === now.getDate();
-  const timeStr = date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-  if (sameDay) return `Today, ${timeStr}`;
-  return `${date.toLocaleDateString([], { month: 'short', day: 'numeric' })}, ${timeStr}`;
+  const timeStr = date.toLocaleTimeString([], {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
+  if (sameDay) return { primary: timeStr };
+  const dayStr = date.toLocaleDateString([], { month: 'short', day: 'numeric' });
+  return { primary: timeStr, secondary: dayStr };
+}
+
+function formatDeviceShortName(status?: ModelStatus | null): string {
+  if (!status) return '';
+  const raw = status.activeDeviceName || status.activeDeviceId || '';
+  const rtxMatch = raw.match(/(RTX\s*\d{4}(?:\s*Ti|\s*SUPER)?)/i);
+  if (rtxMatch) return rtxMatch[1].toUpperCase();
+  if (raw.length > 16) return `${raw.slice(0, 15)}…`;
+  return raw;
 }
 
 const EDGE_PUNCTUATION_RE = /^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu;
@@ -122,6 +128,7 @@ function extractWordCorrections(
 export const HomePage: React.FC<HomePageProps> = ({
   stats,
   settings,
+  modelStatus,
   omarchyEnv,
   onStatsChanged,
 }) => {
@@ -231,7 +238,7 @@ export const HomePage: React.FC<HomePageProps> = ({
     e.preventDefault();
     const diffs = extractWordCorrections(quickFixOriginal, quickFixText);
     if (diffs.length === 0) {
-      setQuickFixHint('Edit 1–3 words in the text above to save a dictionary rule.');
+      setQuickFixHint('Edit 1–3 words above to save a dictionary rule.');
       return;
     }
 
@@ -257,8 +264,8 @@ export const HomePage: React.FC<HomePageProps> = ({
       const first = diffs[0];
       const label =
         diffs.length === 1
-          ? `Saved: "${first.phrase}" → "${first.replacement}"`
-          : `Saved ${diffs.length} rules ("${first.phrase}" → "${first.replacement}")`;
+          ? `Learned "${first.phrase}" → "${first.replacement}"`
+          : `Learned ${diffs.length} rules`;
       closeQuickFix();
       setQuickFixSaved({ id: entryId, label });
       window.setTimeout(() => {
@@ -273,66 +280,64 @@ export const HomePage: React.FC<HomePageProps> = ({
 
   const isLinux = omarchyEnv?.isLinux ?? false;
   const pttHint = settings.shortcuts.pushToTalk || (isLinux ? 'RightAlt' : 'Ctrl+Win');
+  const deviceShort = formatDeviceShortName(modelStatus);
 
   return (
-    <>
-      <div className="page-header">
-        <div>
-          <h1 className="page-title">Home</h1>
-          <p className="page-subtitle">
-            Dictate anywhere with <span className="kbd">{pttHint}</span> or lock hands-free with{' '}
-            <span className="kbd">{settings.shortcuts.handsFree}</span>
-          </p>
-        </div>
-      </div>
-
-      <section className="stats-grid" aria-label="Dictation statistics">
-        <div className="stat-card">
-          <div className="stat-label">
-            <span>Total Words</span>
-            <Type size={14} />
-          </div>
-          <div className="stat-value">{stats.totalWords.toLocaleString()}</div>
-          <div className="stat-meta">{stats.todayWords.toLocaleString()} today</div>
-        </div>
-
-        <div className="stat-card">
-          <div className="stat-label">
-            <span>Average WPM</span>
-            <Gauge size={14} />
-          </div>
-          <div className="stat-value">{Math.round(stats.averageWpm || 0)}</div>
-          <div className="stat-meta">{stats.totalDictations} dictations</div>
-        </div>
-
-        <div className="stat-card">
-          <div className="stat-label">
-            <span>Daily Streak</span>
-            <Flame size={14} />
-          </div>
-          <div className="stat-value">
-            {stats.streakDays} {stats.streakDays === 1 ? 'day' : 'days'}
-          </div>
-          <div className="stat-meta">Active dictation days</div>
+    <div className="folio-home">
+      {/* Braun Folio Telemetry Band */}
+      <section className="folio-band" aria-label="Dictation telemetry">
+        <div className="folio-band-stats">
+          <span
+            className={`folio-live-dot ${modelStatus?.state || 'ready'}`}
+            aria-hidden="true"
+          />
+          <span className="folio-stat-line">
+            <strong>{stats.totalWords.toLocaleString()}</strong> words
+            {stats.todayWords > 0 && (
+              <>
+                <span className="folio-sep">·</span>
+                <strong>{stats.todayWords.toLocaleString()}</strong> today
+              </>
+            )}
+            <span className="folio-sep">·</span>
+            <strong>{Math.round(stats.averageWpm || 0)}</strong> wpm
+            {stats.streakDays > 0 && (
+              <>
+                <span className="folio-sep">·</span>
+                {stats.streakDays}d
+              </>
+            )}
+            {stats.timeSavedMinutes >= 1 && (
+              <>
+                <span className="folio-sep">·</span>
+                {formatTimeSaved(stats.timeSavedMinutes)} saved
+              </>
+            )}
+            {deviceShort && (
+              <>
+                <span className="folio-sep">·</span>
+                <span className="folio-device-inline">{deviceShort}</span>
+              </>
+            )}
+          </span>
         </div>
 
-        <div className="stat-card">
-          <div className="stat-label">
-            <span>Time Saved</span>
-            <Clock size={14} />
-          </div>
-          <div className="stat-value">{formatTimeSaved(stats.timeSavedMinutes)}</div>
-          <div className="stat-meta">vs. 40 WPM typing</div>
-        </div>
+        <span
+          className="folio-keycap"
+          title={`Hold ${pttHint} to dictate · ${settings.shortcuts.handsFree} for hands-free`}
+        >
+          {pttHint}
+        </span>
       </section>
 
-      <div className="toolbar">
-        <div className="search-box">
-          <Search size={15} className="search-icon" />
+      {/* Hairline Search & Clear Strip */}
+      <div className="folio-filter-row">
+        <div className="folio-search-wrap">
+          <Search size={14} className="folio-search-icon" aria-hidden="true" />
           <input
             type="search"
-            className="input with-icon"
-            placeholder="Search transcripts or apps…"
+            className="folio-search-input"
+            placeholder="Filter transcripts or apps…"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
           />
@@ -340,13 +345,17 @@ export const HomePage: React.FC<HomePageProps> = ({
 
         {entries.length > 0 &&
           (confirmClear ? (
-            <div style={{ display: 'flex', gap: 6 }}>
-              <button type="button" className="btn btn-danger btn-sm" onClick={handleClearAll}>
+            <div className="folio-clear-confirm">
+              <button
+                type="button"
+                className="folio-text-btn danger"
+                onClick={handleClearAll}
+              >
                 Confirm clear
               </button>
               <button
                 type="button"
-                className="btn btn-sm"
+                className="folio-text-btn"
                 onClick={() => setConfirmClear(false)}
               >
                 Cancel
@@ -355,180 +364,182 @@ export const HomePage: React.FC<HomePageProps> = ({
           ) : (
             <button
               type="button"
-              className="btn btn-sm"
+              className="folio-text-btn"
               onClick={() => setConfirmClear(true)}
             >
-              <Trash2 size={13} />
-              <span>Clear history</span>
+              Clear
             </button>
           ))}
       </div>
 
+      {/* 2-Column Editorial Margin Ledger */}
       {loading ? (
-        <div className="card" style={{ color: 'var(--text-muted)', fontSize: 13 }}>
-          Loading dictation history…
-        </div>
+        <div className="folio-empty">Loading dictation log…</div>
       ) : entries.length === 0 ? (
-        <div className="empty-state">
-          <Mic size={22} style={{ color: 'var(--text-muted)' }} />
-          <h2 className="empty-title">
+        <div className="folio-empty">
+          <p className="folio-empty-title">
             {search.trim() ? 'No matching dictations' : 'Ready to dictate'}
-          </h2>
-          <p className="empty-desc">
+          </p>
+          <p className="folio-empty-desc">
             {search.trim() ? (
-              'Try a different search term or clear your filter.'
+              'Try a different word or clear your filter.'
             ) : (
               <>
                 Hold <span className="kbd">{pttHint}</span>{' '}
-                {isLinux ? 'on Omarchy' : 'on Windows'} to speak and release to paste. You can also
-                click the Flow Bar pill at the edge of your screen.
+                {isLinux ? 'on Omarchy' : 'anywhere'} to speak and release to paste, or lock
+                hands-free with <span className="kbd">{settings.shortcuts.handsFree}</span>.
               </>
             )}
           </p>
         </div>
       ) : (
-        <div className="list-stack">
-          {entries.map((entry) => {
+        <div className="folio-ledger">
+          {entries.map((entry, idx) => {
             const finalText = entry.pastedText || entry.formattedText || entry.asrText;
             const isTypoFix = entry.mode === 'typo-fix';
             const hasRawDiff =
               entry.asrText.trim().length > 0 &&
               entry.asrText.trim() !== finalText.trim();
             const isExpanded = Boolean(expandedRawIds[entry.id]);
+            const isFixing = quickFixEntryId === entry.id;
+            const marginTime = formatMarginTime(entry.timestamp);
+            const latencyLabel =
+              isTypoFix && entry.e2eLatencyMs < 1
+                ? '<1ms'
+                : `${Math.round(entry.e2eLatencyMs)}ms`;
 
             return (
-              <article key={entry.id} className="history-row">
-                <div className="history-meta">
-                  <div className="history-meta-left">
-                    <span>{formatTimestamp(entry.timestamp)}</span>
-                    {isTypoFix && (
-                      <span
-                        className="chip accent"
-                        title={`Keyboard typo fix (${settings.shortcuts.fixInputHotkey || 'Alt+F'})`}
-                      >
-                        <Keyboard size={12} />
-                        <span>Typo Fix</span>
-                      </span>
-                    )}
-                    <span className="chip">{entry.appName || 'Active window'}</span>
-                    {!isTypoFix && <span>{entry.durationSec.toFixed(1)}s</span>}
-                    <span>
-                      {isTypoFix && entry.e2eLatencyMs < 1
-                        ? '<1ms'
-                        : `${Math.round(entry.e2eLatencyMs)}ms`}
-                    </span>
-                  </div>
-
-                  <div className="history-actions">
-                    {quickFixSaved?.id === entry.id && (
-                      <span className="chip success">
-                        <Check size={12} />
-                        <span>{quickFixSaved.label}</span>
-                      </span>
-                    )}
-
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      title="Edit 1–3 words to teach Soto a dictionary correction"
-                      onClick={() => openQuickFix(entry)}
-                    >
-                      <Pencil size={12} />
-                      <span>Fix &amp; Teach</span>
-                    </button>
-
-                    {hasRawDiff && (
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        onClick={() =>
-                          setExpandedRawIds((prev) => ({
-                            ...prev,
-                            [entry.id]: !prev[entry.id],
-                          }))
-                        }
-                      >
-                        <span>{isTypoFix ? 'Original' : 'Raw ASR'}</span>
-                        {isExpanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
-                      </button>
-                    )}
-
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      title="Copy text"
-                      aria-label="Copy text"
-                      onClick={() => void handleCopy(entry.id)}
-                    >
-                      {copiedId === entry.id ? <Check size={14} /> : <Copy size={14} />}
-                    </button>
-
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      title="Re-paste to last window"
-                      aria-label="Re-paste to last window"
-                      onClick={() => void handleRepaste(entry.id)}
-                    >
-                      <ClipboardPaste size={14} />
-                    </button>
-
-                    <button
-                      type="button"
-                      className="icon-btn danger"
-                      title="Delete entry"
-                      aria-label="Delete entry"
-                      onClick={() => void handleDelete(entry.id)}
-                    >
-                      <Trash2 size={14} />
-                    </button>
-                  </div>
+              <article
+                key={entry.id}
+                className={`folio-row ${idx === 0 ? 'latest' : ''} ${isFixing ? 'editing' : ''}`}
+              >
+                <div className="folio-margin">
+                  <span className="folio-time">{marginTime.primary}</span>
+                  {marginTime.secondary && (
+                    <span className="folio-date">{marginTime.secondary}</span>
+                  )}
+                  <span className="folio-app" title={entry.appName || 'Active window'}>
+                    {entry.appName || 'Window'}
+                  </span>
                 </div>
 
-                <p className="history-text">{finalText}</p>
+                <div className="folio-body">
+                  <p className="folio-prose">{finalText}</p>
 
-                {hasRawDiff && isExpanded && (
-                  <div className="raw-diff-box">
-                    <strong>{isTypoFix ? 'Original typed:' : 'Raw ASR:'}</strong> {entry.asrText}
-                  </div>
-                )}
+                  <div className="folio-row-foot">
+                    <span className="folio-row-metrics">
+                      {isTypoFix ? 'Typo fix' : `${entry.durationSec.toFixed(1)}s`}
+                      {' · '}
+                      {latencyLabel}
+                      {quickFixSaved?.id === entry.id && (
+                        <span className="folio-saved-note">
+                          <Check size={11} />
+                          {quickFixSaved.label}
+                        </span>
+                      )}
+                    </span>
 
-                {quickFixEntryId === entry.id && (
-                  <form
-                    className="fix-teach-box"
-                    onSubmit={(e) => void handleQuickFixSubmit(e, entry.id)}
-                  >
-                    <input
-                      type="text"
-                      className="input"
-                      value={quickFixText}
-                      onChange={(e) => {
-                        setQuickFixText(e.target.value);
-                        if (quickFixHint) setQuickFixHint(null);
-                      }}
-                      placeholder="Edit 1–3 misheard words…"
-                      autoFocus
-                    />
-                    <div className="fix-teach-actions">
+                    <div className="folio-row-acts">
                       <button
-                        type="submit"
-                        className="btn btn-primary btn-sm"
-                        disabled={quickFixSaving || !quickFixText.trim()}
+                        type="button"
+                        className="folio-act accent"
+                        title="Edit 1–3 words to teach Soto a dictionary rule"
+                        onClick={() => openQuickFix(entry)}
                       >
-                        Save to Dictionary
+                        {isFixing ? 'close' : 'teach'}
                       </button>
-                      <button type="button" className="btn btn-sm" onClick={closeQuickFix}>
-                        Cancel
+
+                      {hasRawDiff && (
+                        <button
+                          type="button"
+                          className="folio-act"
+                          onClick={() =>
+                            setExpandedRawIds((prev) => ({
+                              ...prev,
+                              [entry.id]: !prev[entry.id],
+                            }))
+                          }
+                        >
+                          {isExpanded ? 'hide' : isTypoFix ? 'original' : 'raw'}
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        className="folio-act"
+                        onClick={() => void handleCopy(entry.id)}
+                      >
+                        {copiedId === entry.id ? 'copied' : 'copy'}
                       </button>
-                      {quickFixHint && <span className="chip warning">{quickFixHint}</span>}
+
+                      <button
+                        type="button"
+                        className="folio-act"
+                        title="Re-paste to last window"
+                        onClick={() => void handleRepaste(entry.id)}
+                      >
+                        paste
+                      </button>
+
+                      <button
+                        type="button"
+                        className="folio-act danger"
+                        title="Delete entry"
+                        onClick={() => void handleDelete(entry.id)}
+                      >
+                        delete
+                      </button>
                     </div>
-                  </form>
-                )}
+                  </div>
+
+                  {hasRawDiff && isExpanded && (
+                    <div className="raw-diff-box">
+                      <strong>{isTypoFix ? 'Original typed:' : 'Raw ASR:'}</strong>{' '}
+                      {entry.asrText}
+                    </div>
+                  )}
+
+                  {isFixing && (
+                    <form
+                      className="fix-teach-box"
+                      onSubmit={(e) => void handleQuickFixSubmit(e, entry.id)}
+                    >
+                      <input
+                        type="text"
+                        className="input"
+                        value={quickFixText}
+                        onChange={(e) => {
+                          setQuickFixText(e.target.value);
+                          if (quickFixHint) setQuickFixHint(null);
+                        }}
+                        placeholder="Edit 1–3 misheard words…"
+                        autoFocus
+                      />
+                      <div className="fix-teach-actions">
+                        <button
+                          type="submit"
+                          className="btn btn-primary btn-sm"
+                          disabled={quickFixSaving || !quickFixText.trim()}
+                        >
+                          Save to Dictionary
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={closeQuickFix}
+                        >
+                          Cancel
+                        </button>
+                        {quickFixHint && <span className="chip warning">{quickFixHint}</span>}
+                      </div>
+                    </form>
+                  )}
+                </div>
               </article>
             );
           })}
         </div>
       )}
-    </>
+    </div>
   );
 };

@@ -1,17 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import {
-  BookOpen,
-  Coins,
-  Cpu,
-  Home,
-  Laptop,
-  Moon,
-  Palette,
-  Regex,
-  Settings,
-  Sun,
-  Zap,
-} from 'lucide-react';
+import { Laptop, Moon, Palette, Sun } from 'lucide-react';
 import { createDefaultSettings } from '@shared/defaults';
 import type {
   AppSettings,
@@ -43,7 +31,10 @@ const OMARCHY_CSS_VARS = [
   '--text',
   '--text-muted',
   '--accent',
+  '--accent-soft',
   '--accent-fg',
+  '--ink-solid',
+  '--ink-solid-fg',
   '--danger',
   '--success',
   '--warning',
@@ -111,28 +102,32 @@ function applyThemeToDocument(theme: ThemeMode, palette: OmarchyPalette | null):
   }
 
   if (theme === 'omarchy' && palette) {
-    const bg = palette.background || palette.colors?.background || '#0c0d10';
-    const fg = palette.foreground || palette.colors?.foreground || '#f3f4f6';
+    const bg = palette.background || palette.colors?.background || '#171614';
+    const fg = palette.foreground || palette.colors?.foreground || '#ece9e2';
     const isLight = palette.mode ? palette.mode === 'light' : luminance(bg) > 0.45;
     const accent =
       palette.accent ||
       palette.colors?.accent ||
+      palette.colors?.color2 ||
       palette.colors?.color4 ||
-      palette.colors?.color12 ||
       fg;
-    const accentFg = luminance(accent) > 0.45 ? '#0c0d10' : '#ffffff';
+    const accentFg = luminance(accent) > 0.45 ? '#171614' : '#f7f5f0';
+    const inkSolidFg = luminance(fg) > 0.45 ? '#171614' : '#f7f5f0';
 
     root.setAttribute('data-theme', isLight ? 'light' : 'dark');
     root.style.setProperty('--bg', bg);
-    root.style.setProperty('--bg-elevated', mixHex(bg, fg, isLight ? 0.03 : 0.045));
-    root.style.setProperty('--surface', mixHex(bg, fg, isLight ? 0.05 : 0.08));
-    root.style.setProperty('--surface-hover', mixHex(bg, fg, isLight ? 0.09 : 0.13));
-    root.style.setProperty('--border', rgbaFromHex(fg, isLight ? 0.1 : 0.1));
-    root.style.setProperty('--border-strong', rgbaFromHex(fg, isLight ? 0.22 : 0.22));
+    root.style.setProperty('--bg-elevated', mixHex(bg, fg, isLight ? 0.035 : 0.04));
+    root.style.setProperty('--surface', mixHex(bg, fg, isLight ? 0.05 : 0.075));
+    root.style.setProperty('--surface-hover', mixHex(bg, fg, isLight ? 0.09 : 0.12));
+    root.style.setProperty('--border', rgbaFromHex(fg, isLight ? 0.14 : 0.12));
+    root.style.setProperty('--border-strong', rgbaFromHex(fg, isLight ? 0.26 : 0.24));
     root.style.setProperty('--text', fg);
-    root.style.setProperty('--text-muted', mixHex(fg, bg, 0.42));
+    root.style.setProperty('--text-muted', mixHex(fg, bg, 0.44));
     root.style.setProperty('--accent', accent);
+    root.style.setProperty('--accent-soft', rgbaFromHex(accent, 0.13));
     root.style.setProperty('--accent-fg', accentFg);
+    root.style.setProperty('--ink-solid', fg);
+    root.style.setProperty('--ink-solid-fg', inkSolidFg);
     if (palette.colors?.color1) root.style.setProperty('--danger', palette.colors.color1);
     if (palette.colors?.color2) root.style.setProperty('--success', palette.colors.color2);
     if (palette.colors?.color3) root.style.setProperty('--warning', palette.colors.color3);
@@ -155,7 +150,7 @@ function formatDeviceShortName(status: ModelStatus | null): string {
   const raw = status.activeDeviceName || status.activeDeviceId || 'Auto';
   const rtxMatch = raw.match(/(RTX\s*\d{4}(?:\s*Ti|\s*SUPER)?)/i);
   if (rtxMatch) return rtxMatch[1].toUpperCase();
-  if (raw.length > 18) return `${raw.slice(0, 17)}…`;
+  if (raw.length > 14) return `${raw.slice(0, 13)}…`;
   return raw;
 }
 
@@ -168,10 +163,10 @@ function formatModelStateLabel(status: ModelStatus | null): string {
       return 'Starting…';
     case 'downloading':
       return status.downloadProgress
-        ? `Downloading ${Math.round(status.downloadProgress.percent)}%`
+        ? `${Math.round(status.downloadProgress.percent)}%`
         : 'Downloading…';
     case 'missing':
-      return 'Model missing';
+      return 'Download model';
     case 'error':
       return 'Error';
     default:
@@ -292,162 +287,150 @@ export const HubApp: React.FC = () => {
     } catch {}
   }, []);
 
-  const handleModelBadgeAction = useCallback(
-    (e: React.MouseEvent) => {
-      e.stopPropagation();
-      if (modelStatus?.state === 'missing') {
-        void window.sotoHub?.downloadModel().catch(() => {});
-      } else {
-        setPage('settings');
-        setSettingsTab('model');
-      }
-    },
-    [modelStatus?.state],
-  );
+  const handleModelBadgeAction = useCallback(() => {
+    if (modelStatus?.state === 'missing') {
+      void window.sotoHub?.downloadModel().catch(() => {});
+    } else {
+      setPage('settings');
+      setSettingsTab('model');
+    }
+  }, [modelStatus?.state]);
 
-  const navItems: Array<{ id: ActiveHubPage; label: string; icon: React.ReactNode }> = [
-    { id: 'home', label: 'Home', icon: <Home size={16} /> },
-    { id: 'dictionary', label: 'Dictionary', icon: <BookOpen size={16} /> },
-    { id: 'snippets', label: 'Snippets', icon: <Zap size={16} /> },
-    { id: 'regex', label: 'Regex Rules', icon: <Regex size={16} /> },
-    { id: 'tokens', label: 'Tokens', icon: <Coins size={16} /> },
-    { id: 'settings', label: 'Settings', icon: <Settings size={16} /> },
+  const navItems: Array<{ id: ActiveHubPage; label: string }> = [
+    { id: 'home', label: 'Log' },
+    { id: 'dictionary', label: 'Words' },
+    { id: 'snippets', label: 'Snippets' },
+    { id: 'regex', label: 'Regex' },
+    { id: 'tokens', label: 'Tokens' },
+    { id: 'settings', label: 'Prefs' },
   ];
 
   const isOmarchyTheme = settings.theme === 'omarchy';
+  const deviceLabel = formatDeviceShortName(modelStatus);
+  const stateLabel = formatModelStateLabel(modelStatus);
+  const showStateChip =
+    modelStatus?.state === 'downloading' ||
+    modelStatus?.state === 'missing' ||
+    modelStatus?.state === 'starting' ||
+    modelStatus?.state === 'error';
 
   return (
     <div className="hub-shell">
-      <aside className="hub-sidebar">
-        <div>
-          <div className="hub-brand">
-            <span className="hub-brand-mark" aria-hidden="true" />
-            <div className="hub-brand-text">
-              <span className="hub-brand-title">Soto</span>
-              <span className="hub-brand-sub">Local · Voice typing</span>
-            </div>
-          </div>
+      <div className="folio-scroll">
+        <div className="folio-column">
+          <header className="folio-header">
+            <button
+              type="button"
+              className="folio-brand"
+              onClick={() => setPage('home')}
+              title="Soto — Local voice typing"
+            >
+              <span className="folio-brand-mark" aria-hidden="true" />
+              <span className="folio-brand-title">Soto</span>
+            </button>
 
-          <nav className="hub-nav" aria-label="Primary">
-            {navItems.map((item) => (
+            <nav className="folio-nav" aria-label="Primary">
+              {navItems.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={`folio-nav-item ${page === item.id ? 'active' : ''}`}
+                  onClick={() => setPage(item.id)}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </nav>
+
+            <div className="folio-utilities">
               <button
-                key={item.id}
                 type="button"
-                className={`hub-nav-item ${page === item.id ? 'active' : ''}`}
-                onClick={() => setPage(item.id)}
+                className={`folio-device-btn ${modelStatus?.state || 'uninitialized'}`}
+                onClick={handleModelBadgeAction}
+                title={`${deviceLabel} · ${stateLabel}`}
               >
-                {item.icon}
-                <span>{item.label}</span>
+                <span className={`status-dot ${modelStatus?.state || 'uninitialized'}`} />
+                <span>{showStateChip ? stateLabel : deviceLabel}</span>
               </button>
-            ))}
-          </nav>
-        </div>
 
-        <div className="hub-sidebar-footer">
-          <div className="theme-switcher" role="group" aria-label="Theme">
-            <button
-              type="button"
-              className={`theme-btn ${settings.theme === 'dark' ? 'active' : ''}`}
-              onClick={() => void updateSettings({ theme: 'dark' })}
-              title="Dark theme"
-            >
-              <Moon size={12} />
-              <span>Dark</span>
-            </button>
-            <button
-              type="button"
-              className={`theme-btn ${settings.theme === 'light' ? 'active' : ''}`}
-              onClick={() => void updateSettings({ theme: 'light' })}
-              title="Light theme"
-            >
-              <Sun size={12} />
-              <span>Light</span>
-            </button>
-            <button
-              type="button"
-              className={`theme-btn ${isOmarchyTheme ? 'active' : ''}`}
-              onClick={() => void updateSettings({ theme: 'omarchy' })}
-              title="Sync with Omarchy palette"
-            >
-              {omarchyEnv?.isOmarchy ? <Palette size={12} /> : <Laptop size={12} />}
-              <span>Omarchy</span>
-            </button>
-          </div>
-
-          <div
-            className="gpu-badge-card"
-            role="button"
-            tabIndex={0}
-            onClick={() => {
-              setPage('settings');
-              setSettingsTab('model');
-            }}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' || e.key === ' ') {
-                setPage('settings');
-                setSettingsTab('model');
-              }
-            }}
-          >
-            <div className="gpu-badge-top">
-              <div className="gpu-badge-label">
-                <Cpu size={14} />
-                <span>{formatDeviceShortName(modelStatus)}</span>
+              <div className="folio-theme-toggle" role="group" aria-label="Theme">
+                <button
+                  type="button"
+                  className={`folio-theme-btn ${settings.theme === 'light' ? 'active' : ''}`}
+                  onClick={() => void updateSettings({ theme: 'light' })}
+                  title="Light (Warm stone)"
+                  aria-label="Light theme"
+                >
+                  <Sun size={13} />
+                </button>
+                <button
+                  type="button"
+                  className={`folio-theme-btn ${settings.theme === 'dark' ? 'active' : ''}`}
+                  onClick={() => void updateSettings({ theme: 'dark' })}
+                  title="Dark (Charcoal stone)"
+                  aria-label="Dark theme"
+                >
+                  <Moon size={13} />
+                </button>
+                <button
+                  type="button"
+                  className={`folio-theme-btn ${isOmarchyTheme ? 'active' : ''}`}
+                  onClick={() => void updateSettings({ theme: 'omarchy' })}
+                  title="Sync with Omarchy palette"
+                  aria-label="Omarchy theme"
+                >
+                  {omarchyEnv?.isOmarchy ? <Palette size={13} /> : <Laptop size={13} />}
+                </button>
               </div>
-              <span className={`status-dot ${modelStatus?.state || 'uninitialized'}`} />
             </div>
+          </header>
 
-            <div className="gpu-badge-sub">{formatModelStateLabel(modelStatus)}</div>
-
-            {modelStatus?.state === 'downloading' && modelStatus.downloadProgress && (
+          {modelStatus?.state === 'downloading' && modelStatus.downloadProgress && (
+            <div className="folio-download-bar" role="status" aria-live="polite">
+              <span>
+                Downloading model ({Math.round(modelStatus.downloadProgress.percent)}%)
+              </span>
               <div className="mini-progress-track">
                 <div
                   className="mini-progress-fill"
                   style={{ width: `${Math.min(100, modelStatus.downloadProgress.percent)}%` }}
                 />
               </div>
-            )}
-
-            {modelStatus?.state === 'missing' && (
-              <button
-                type="button"
-                className="btn btn-primary btn-sm"
-                onClick={handleModelBadgeAction}
-              >
-                Download Model
-              </button>
-            )}
-          </div>
-        </div>
-      </aside>
-
-      <main className="hub-main">
-        <div className="hub-container">
-          {page === 'home' && (
-            <HomePage
-              stats={stats}
-              settings={settings}
-              omarchyEnv={omarchyEnv}
-              onStatsChanged={refreshStats}
-            />
+            </div>
           )}
-          {page === 'dictionary' && <DictionaryPage supportsHints={settings.asrEngine === 'llama-server'} />}
-          {page === 'snippets' && <SnippetsPage />}
-          {page === 'regex' && <RegexRulesPage />}
-          {page === 'tokens' && <TokensPage />}
-          {page === 'settings' && (
-            <SettingsPage
-              activeTab={settingsTab}
-              onTabChange={setSettingsTab}
-              settings={settings}
-              onUpdateSettings={updateSettings}
-              modelStatus={modelStatus}
-              omarchyEnv={omarchyEnv}
-              onOmarchyUpdated={setOmarchyEnv}
-            />
-          )}
+
+          <main className="hub-main">
+            <div className="hub-container">
+              {page === 'home' && (
+                <HomePage
+                  stats={stats}
+                  settings={settings}
+                  modelStatus={modelStatus}
+                  omarchyEnv={omarchyEnv}
+                  onStatsChanged={refreshStats}
+                />
+              )}
+              {page === 'dictionary' && (
+                <DictionaryPage supportsHints={settings.asrEngine === 'llama-server'} />
+              )}
+              {page === 'snippets' && <SnippetsPage />}
+              {page === 'regex' && <RegexRulesPage />}
+              {page === 'tokens' && <TokensPage />}
+              {page === 'settings' && (
+                <SettingsPage
+                  activeTab={settingsTab}
+                  onTabChange={setSettingsTab}
+                  settings={settings}
+                  onUpdateSettings={updateSettings}
+                  modelStatus={modelStatus}
+                  omarchyEnv={omarchyEnv}
+                  onOmarchyUpdated={setOmarchyEnv}
+                />
+              )}
+            </div>
+          </main>
         </div>
-      </main>
+      </div>
     </div>
   );
 };
