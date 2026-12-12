@@ -448,7 +448,10 @@ async function bootstrap(): Promise<void> {
       const enriched = { ...payload, palette: latestPalette };
       const settings = db!.getSettings();
       if (hudController) {
-        const shouldShow = enriched.state !== 'hidden';
+        const shouldShow =
+          enriched.state !== 'hidden' ||
+          Boolean(enriched.toastMessage) ||
+          Boolean(enriched.learnedNotice);
         hudController.setVisible(shouldShow, settings.dockPosition);
         if (!hudController.window.isDestroyed() && !hudController.window.webContents.isDestroyed()) {
           hudController.window.webContents.send(IPC.EVENT_HUD_STATE, enriched);
@@ -477,6 +480,15 @@ async function bootstrap(): Promise<void> {
       if (hubWindow && !hubWindow.isDestroyed() && !hubWindow.webContents.isDestroyed()) {
         hubWindow.webContents.send(IPC.DICTIONARY_SUGGESTIONS_UPDATED);
       }
+    },
+    onDictionaryChanged: () => {
+      if (!db || !db.getSettings().qwenCorrectorEnabled) return;
+      const vocab = db
+        .listDictionary()
+        .filter((entry) => entry.enabled)
+        .map((entry) => entry.replacement?.trim() || entry.phrase.trim())
+        .filter(Boolean);
+      void qwenCorrectorRunner.warmVocabulary(vocab);
     },
     getExtraExcludePids: () =>
       app
@@ -737,6 +749,9 @@ async function bootstrap(): Promise<void> {
           const payload = capturingField ? { field: capturingField, shortcut } : shortcut;
           capturingField = undefined;
           hubWindow?.webContents.send(IPC.EVENT_SHORTCUT_CAPTURED, payload);
+        },
+        onEditObserved: (ev) => {
+          stateMachine?.handleNativeEditObserved(ev);
         },
       },
       initialSettings.shortcuts

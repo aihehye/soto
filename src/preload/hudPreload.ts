@@ -19,7 +19,11 @@ export type HudActionType =
   | 'toggle-hide'
   | 'set-mic'
   | 'set-mic-profile'
-  | 'set-language';
+  | 'set-language'
+  | 'undo-learned'
+  | 'accept-suggested'
+  | 'dismiss-notice'
+  | 'pause-notice';
 
 export interface HudActionPayload {
   type: HudActionType;

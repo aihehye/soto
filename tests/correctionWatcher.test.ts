@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 // @ts-ignore Node --experimental-strip-types requires explicit .ts extension
-import { computePhoneticSimilarity, extractCorrectionCandidates, isSingleCharPrefixAccident, isUiPlaceholderNoise, recordCorrectionSighting, resetCorrectionSightings, scheduleCorrectionWatch, shouldAutoPromoteCorrection } from '../src/main/pipeline/correctionWatcher.ts';
+import { computePhoneticSimilarity, extractCorrectionCandidates, extractCorrectionsFromObservation, getBeforeAndAfterText, isSingleCharPrefixAccident, isUiPlaceholderNoise, recordCorrectionSighting, resetCorrectionSightings, scheduleCorrectionWatch, shouldAutoPromoteCorrection, sliceEditedSpanByBounds } from '../src/main/pipeline/correctionWatcher.ts';
 
 describe('extractCorrectionCandidates', () => {
   it('detects a single-word case or spelling correction', () => {
@@ -140,6 +140,57 @@ describe('extractCorrectionCandidates', () => {
     assert.equal(shouldAutoPromoteCorrection('Twitter', 'X', seen1), false);
     const seen2 = recordCorrectionSighting('Twitter', 'X');
     assert.equal(shouldAutoPromoteCorrection('Twitter', 'X', seen2), true);
+  });
+
+  it('rejects stopword edits, contractions, common-word phrasing swaps, and sentence-start common caps', () => {
+    // Stopword swaps
+    assert.deepEqual(extractCorrectionCandidates('The build is green today', 'The build was green today'), []);
+    // Contractions
+    assert.deepEqual(extractCorrectionCandidates('I cannot do it right now', "I can't do it right now"), []);
+    // Everyday phrasing swaps (unrelated meaning, not speech mishearing)
+    assert.deepEqual(extractCorrectionCandidates('This is a big change today', 'This is a large change today'), []);
+    // Trivial sentence-start capitalization of common English word
+    assert.deepEqual(extractCorrectionCandidates('please check the logs now', 'Please check the logs now'), []);
+    // URL / numbers
+    assert.deepEqual(extractCorrectionCandidates('Visit foo today', 'Visit https://foo.dev today'), []);
+    assert.deepEqual(extractCorrectionCandidates('We shipped 120 items', 'We shipped 240 items'), []);
+  });
+
+  it('uses Wispr-Flow-style beforeText/afterText bounds to isolate edits accurately inside larger textboxes', () => {
+    const pasted = 'check how vespa flow works';
+    const initial = 'Previous note about flow works.\n\ncheck how vespa flow works\n\nFooter note.';
+    const final = 'Previous note about flow works.\n\ncheck how Wispr Flow works\n\nFooter note.';
+
+    const bounds = getBeforeAndAfterText(pasted, initial);
+    assert.ok(bounds);
+    assert.equal(bounds.beforeText, 'Previous note about flow works.');
+    assert.equal(bounds.afterText, 'Footer note.');
+
+    const span = sliceEditedSpanByBounds(final, bounds);
+    assert.equal(span, 'check how Wispr Flow works');
+
+    const extracted = extractCorrectionsFromObservation({
+      pastedText: pasted,
+      initialText: initial,
+      finalText: final,
+    });
+    assert.equal(extracted.correctedText, 'check how Wispr Flow works');
+    assert.deepEqual(extracted.candidates, [{ phrase: 'vespa flow', replacement: 'Wispr Flow' }]);
+    assert.equal(shouldAutoPromoteCorrection('vespa flow', 'Wispr Flow', 1), true);
+  });
+
+  it('rejects glued paste/DOM boundary artifacts and word-doubling while capturing real fixes like homearching -> omarchi', () => {
+    assert.deepEqual(extractCorrectionCandidates('you can try this', 'anything.you can try this'), []);
+    assert.deepEqual(extractCorrectionCandidates('carbon copy this', 'carbon.have copy this'), []);
+    assert.deepEqual(extractCorrectionCandidates('Hey there friend', 'pressHey there friend'), []);
+    assert.deepEqual(extractCorrectionCandidates('Compared to before', 'evenCompared to before'), []);
+
+    const real = extractCorrectionsFromObservation({
+      pastedText: "okay, let's say somebody from github just downloaded this. would they also download the model, the lab, etc. if they are on homearching?",
+      initialText: "okay, let's say somebody from github just downloaded this. would they also download the model, the lab, etc. if they are on homearching?",
+      finalText: "okayokay, let's say somebody from github just downloaded this. would they also download the model, the lab, etc. if they are on omarchi",
+    });
+    assert.deepEqual(real.candidates, [{ phrase: 'homearching', replacement: 'omarchi' }]);
   });
 });
 

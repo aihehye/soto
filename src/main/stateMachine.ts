@@ -6,20 +6,21 @@ import { runTextPipeline, runTextPipelineWithPostProcessing, type TextPipelineOp
 import type { HexCleanupRequest } from './pipeline/hexCleanupRunner';
 import type { QwenCorrectorRequest } from './pipeline/qwenCorrector';
 // @ts-ignore Node --experimental-strip-types requires explicit .ts extension
-import { recordCorrectionSighting, scheduleCorrectionWatch, shouldAutoPromoteCorrection } from './pipeline/correctionWatcher.ts';
+import { extractCorrectionsFromObservation, recordCorrectionSighting, scheduleCorrectionWatch, shouldAutoPromoteCorrection, type CorrectionCandidate } from './pipeline/correctionWatcher.ts';
 // @ts-ignore Node --experimental-strip-types requires explicit .ts extension
 import { fixKeyboardTypos } from './pipeline/typoFixer.ts';
 import type {
   AppSettings,
   DictionaryEntry,
   HistoryEntry,
+  HudLearnedNotice,
   HudPayload,
   HudVisualState,
   MicProfile,
   SoundSlot,
 } from '../shared/types';
 import type { AsrBackend } from './asr/types';
-import type { ForegroundAppInfo, PlatformBridge } from './platform/types';
+import type { ForegroundAppInfo, NativeEditObservedEvent, PlatformBridge } from './platform/types';
 import type { CorpusStore } from './storage/corpusStore';
 import type { AppDatabase } from './storage/db';
 
@@ -42,6 +43,7 @@ export interface StateMachineDeps {
   playSound: (slot: SoundSlot) => void;
   onHistoryAdded: (entry: HistoryEntry) => void;
   onSuggestionsUpdated?: () => void;
+  onDictionaryChanged?: () => void;
   getExtraExcludePids?: () => number[];
   /** Invoked on dictation start so idle-unloaded AI workers pre-warm in parallel while speaking. */
   onPrewarmWorkers?: () => void;
@@ -214,12 +216,25 @@ export class DictationStateMachine {
   private recordingStartedAt: number | null = null;
   private lastTapAt = 0;
   private shortTapStreak = 0;
+  private popoStartedByPttDoubleTap = false;
+  private lastPopoStoppedByPttAt = 0;
   private activeForegroundApp: ForegroundAppInfo | null = null;
   private foregroundAppPromise: Promise<ForegroundAppInfo> | null = null;
   private warnTimer: ReturnType<typeof setTimeout> | null = null;
   private stopTimer: ReturnType<typeof setTimeout> | null = null;
   private errorResetTimer: ReturnType<typeof setTimeout> | null = null;
   private suggestionToastTimer: ReturnType<typeof setTimeout> | null = null;
+  private learnedNoticeTimer: ReturnType<typeof setTimeout> | null = null;
+  private activeLearnedNotice: HudLearnedNotice | null = null;
+  private learnedNoticePaused = false;
+  private activePasteWatch: {
+    pasteId: string;
+    historyId: string;
+    pastedText: string;
+    appName: string;
+  } | null = null;
+  private autoLearnUndoOps = new Map<string, string[]>();
+  private suggestedNoticeOps = new Map<string, string[]>();
   private audioMutedByUs = false;
   private mediaPausedByUs = false;
   private muteChain: Promise<void> = Promise.resolve();
@@ -247,6 +262,7 @@ export class DictationStateMachine {
       handsFreeLabel: settings.shortcuts.handsFree,
       microphoneDeviceId: settings.microphoneDeviceId,
       micProfile: settings.micProfile,
+      learnedNotice: this.activeLearnedNotice ?? undefined,
       recordingStartedAt: this.recordingStartedAt ?? undefined,
     };
   }
@@ -285,6 +301,229 @@ export class DictationStateMachine {
     if (this.suggestionToastTimer) {
       clearTimeout(this.suggestionToastTimer);
       this.suggestionToastTimer = null;
+    }
+  }
+
+  private clearLearnedNoticeTimer(): void {
+    if (this.learnedNoticeTimer) {
+      clearTimeout(this.learnedNoticeTimer);
+      this.learnedNoticeTimer = null;
+    }
+  }
+
+  private scheduleLearnedNoticeDismiss(durationMs: number): void {
+    this.clearLearnedNoticeTimer();
+    const noticeId = this.activeLearnedNotice?.id;
+    if (!noticeId) return;
+    // Slight grace buffer so the renderer progress bar reaches 100% cleanly before teardown
+    this.learnedNoticeTimer = setTimeout(() => {
+      this.learnedNoticeTimer = null;
+      if (this.disposed || this.learnedNoticePaused) return;
+      if (this.activeLearnedNotice?.id === noticeId) {
+        this.activeLearnedNotice = null;
+        this.emitHudState();
+      }
+    }, durationMs + 120);
+  }
+
+  private showLearnedNotice(notice: HudLearnedNotice): void {
+    if (this.disposed) return;
+    this.clearSuggestionToastTimer();
+    this.activeLearnedNotice = notice;
+    this.learnedNoticePaused = false;
+    this.emitHudState();
+    this.scheduleLearnedNoticeDismiss(notice.durationMs);
+  }
+
+  dismissLearnedNotice(operationId?: string): void {
+    if (this.disposed || !this.activeLearnedNotice) return;
+    if (operationId && this.activeLearnedNotice.id !== operationId) return;
+    this.clearLearnedNoticeTimer();
+    this.activeLearnedNotice = null;
+    this.learnedNoticePaused = false;
+    this.emitHudState();
+  }
+
+  setNoticeHoverPaused(paused: boolean): void {
+    if (this.disposed || !this.activeLearnedNotice) return;
+    this.learnedNoticePaused = paused;
+    if (paused) {
+      this.clearLearnedNoticeTimer();
+    } else {
+      this.scheduleLearnedNoticeDismiss(Math.min(this.activeLearnedNotice.durationMs, 3500));
+    }
+  }
+
+  undoAutoLearned(operationId: string): number {
+    if (this.disposed || !operationId) return 0;
+    const entryIds = this.autoLearnUndoOps.get(operationId);
+    this.autoLearnUndoOps.delete(operationId);
+    let removed = 0;
+    if (entryIds && entryIds.length > 0) {
+      for (const id of entryIds) {
+        this.deps.db.deleteDictionary(id);
+        removed++;
+      }
+    }
+    if (this.activeLearnedNotice?.id === operationId) {
+      this.clearLearnedNoticeTimer();
+      this.activeLearnedNotice = null;
+      this.learnedNoticePaused = false;
+      this.emitHudState();
+    }
+    if (removed > 0) {
+      this.deps.onSuggestionsUpdated?.();
+      this.deps.onDictionaryChanged?.();
+    }
+    return removed;
+  }
+
+  acceptSuggestedNotice(operationId: string): number {
+    if (this.disposed || !operationId) return 0;
+    const suggestionIds = this.suggestedNoticeOps.get(operationId);
+    this.suggestedNoticeOps.delete(operationId);
+    let accepted = 0;
+    if (suggestionIds && suggestionIds.length > 0) {
+      for (const id of suggestionIds) {
+        if (this.deps.db.acceptDictionarySuggestion(id)) {
+          accepted++;
+        }
+      }
+    }
+    if (this.activeLearnedNotice?.id === operationId) {
+      this.clearLearnedNoticeTimer();
+      this.activeLearnedNotice = null;
+      this.learnedNoticePaused = false;
+      this.emitHudState();
+    }
+    if (accepted > 0) {
+      this.deps.playSound('success');
+      this.deps.onSuggestionsUpdated?.();
+      this.deps.onDictionaryChanged?.();
+    }
+    return accepted;
+  }
+
+  private processCorrectionCandidates(
+    candidates: CorrectionCandidate[],
+    appName: string
+  ): void {
+    if (this.disposed || candidates.length === 0) return;
+
+    const existingDict = this.deps.db.listDictionary();
+    const existingPhraseSet = new Set(
+      existingDict.map((d) => d.phrase.trim().toLowerCase())
+    );
+    const existingReplacementSet = new Set(
+      existingDict
+        .map((d) => (d.replacement ?? d.phrase).trim().toLowerCase())
+        .filter(Boolean)
+    );
+
+    const autoAddedEntries: DictionaryEntry[] = [];
+    const suggestedTerms: string[] = [];
+    const suggestedIds: string[] = [];
+
+    for (const candidate of candidates) {
+      const phrase = candidate.phrase.trim();
+      const replacement = candidate.replacement.trim();
+      if (!phrase || !replacement || phrase === replacement) continue;
+
+      const phraseLower = phrase.toLowerCase();
+      const replacementLower = replacement.toLowerCase();
+      const isCasingOnly = phraseLower === replacementLower;
+
+      const seenCount = recordCorrectionSighting(phrase, replacement);
+      const autoPromote = shouldAutoPromoteCorrection(phrase, replacement, seenCount);
+
+      if (autoPromote) {
+        if (existingPhraseSet.has(phraseLower)) continue;
+        if (isCasingOnly && existingReplacementSet.has(replacementLower)) continue;
+
+        const saved = this.deps.db.upsertDictionary({
+          phrase: isCasingOnly ? phraseLower : phrase,
+          replacement,
+          enabled: true,
+        });
+        existingPhraseSet.add(saved.phrase.trim().toLowerCase());
+        existingReplacementSet.add((saved.replacement ?? saved.phrase).trim().toLowerCase());
+        autoAddedEntries.push(saved);
+        continue;
+      }
+
+      if (isCasingOnly) continue;
+      const created = this.deps.db.addDictionarySuggestion({
+        phrase,
+        replacement,
+        appName,
+      });
+      if (created) {
+        suggestedIds.push(created.id);
+        suggestedTerms.push(created.replacement);
+      }
+    }
+
+    if (autoAddedEntries.length > 0) {
+      const opId = crypto.randomUUID();
+      this.autoLearnUndoOps.set(
+        opId,
+        autoAddedEntries.map((e) => e.id)
+      );
+      while (this.autoLearnUndoOps.size > 50) {
+        const oldest = this.autoLearnUndoOps.keys().next().value;
+        if (!oldest) break;
+        this.autoLearnUndoOps.delete(oldest);
+      }
+      this.deps.playSound('achievement');
+      this.deps.onSuggestionsUpdated?.();
+      this.deps.onDictionaryChanged?.();
+      this.showLearnedNotice({
+        id: opId,
+        kind: 'auto-added',
+        terms: autoAddedEntries.map((e) => e.replacement || e.phrase),
+        durationMs: 6000,
+      });
+      return;
+    }
+
+    if (suggestedIds.length > 0) {
+      const opId = crypto.randomUUID();
+      this.suggestedNoticeOps.set(opId, suggestedIds);
+      while (this.suggestedNoticeOps.size > 50) {
+        const oldest = this.suggestedNoticeOps.keys().next().value;
+        if (!oldest) break;
+        this.suggestedNoticeOps.delete(oldest);
+      }
+      this.deps.onSuggestionsUpdated?.();
+      this.showLearnedNotice({
+        id: opId,
+        kind: 'suggested',
+        terms: suggestedTerms,
+        durationMs: 6500,
+      });
+    }
+  }
+
+  handleNativeEditObserved(event: NativeEditObservedEvent): void {
+    if (this.disposed) return;
+    const watch = this.activePasteWatch;
+    if (!watch || (event.pasteId && watch.pasteId !== event.pasteId)) {
+      return;
+    }
+    this.activePasteWatch = null;
+
+    const { correctedText, candidates } = extractCorrectionsFromObservation({
+      pastedText: watch.pastedText,
+      initialText: event.initialText,
+      finalText: event.finalText,
+    });
+
+    if (correctedText && watch.historyId) {
+      this.deps.db.setHistoryCorrectedText(watch.historyId, correctedText);
+    }
+
+    if (candidates.length > 0) {
+      this.processCorrectionCandidates(candidates, event.processName || watch.appName);
     }
   }
 
@@ -495,9 +734,16 @@ export class DictationStateMachine {
 
   private async startRecordingSession(mode: 'active_ptt' | 'active_popo'): Promise<void> {
     this.deps.onPrewarmWorkers?.();
+    // Flush any pending manual correction from the previous dictation before starting a new one
+    if (this.activePasteWatch && this.deps.platform.stopEditWatch) {
+      void this.deps.platform.stopEditWatch(true, 'new-dictation').catch(() => {});
+    }
     this.abortActivePreflight();
     this.clearErrorResetTimer();
     this.clearSuggestionToastTimer();
+    this.clearLearnedNoticeTimer();
+    this.activeLearnedNotice = null;
+    this.learnedNoticePaused = false;
     this.clearSessionTimers();
 
     const settings = this.deps.getSettings();
@@ -508,6 +754,7 @@ export class DictationStateMachine {
     this.sessionId = sessionId;
     this.recordingStartedAt = startedAt;
     this.activeForegroundApp = null;
+    this.lastPopoStoppedByPttAt = 0;
 
     this.foregroundAppPromise = this.deps.platform
       .getForegroundApp()
@@ -582,6 +829,8 @@ export class DictationStateMachine {
     if (this.state === 'active_ptt' || this.state === 'processing') return;
 
     if (this.state === 'active_popo') {
+      this.lastPopoStoppedByPttAt = Date.now();
+      this.popoStartedByPttDoubleTap = false;
       await this.stopRecordingForProcessing();
       return;
     }
@@ -593,15 +842,21 @@ export class DictationStateMachine {
     if (isDoubleTap) {
       this.lastTapAt = 0;
       this.shortTapStreak = 0;
+      this.popoStartedByPttDoubleTap = true;
       await this.startRecordingSession('active_popo');
       return;
     }
 
+    this.popoStartedByPttDoubleTap = false;
     await this.startRecordingSession('active_ptt');
   }
 
   async handlePttUp(): Promise<void> {
-    if (this.disposed || this.state !== 'active_ptt') return;
+    if (this.disposed) return;
+    if (this.state !== 'active_ptt') {
+      this.popoStartedByPttDoubleTap = false;
+      return;
+    }
 
     const now = Date.now();
     const elapsed = now - (this.recordingStartedAt ?? now);
@@ -656,29 +911,43 @@ export class DictationStateMachine {
     if (this.disposed || this.state === 'processing') return;
 
     if (this.state === 'active_ptt') {
-      const elapsed = Date.now() - (this.recordingStartedAt ?? Date.now());
-      if (elapsed < DICTATION_DEBOUNCE_MS) {
-        // Ctrl+Win fired just before Space in Ctrl+Win+Space: promote to Hands-Free instead of stopping
-        this.state = 'active_popo';
-        this.lastTapAt = 0;
-        this.shortTapStreak = 0;
-        this.deps.playSound('popoLock');
-        this.emitHudState();
-        return;
-      }
+      // Pressing Hands-Free while holding PTT (e.g. Ctrl+Win then Space) always locks the
+      // active recording into Hands-Free mode, whether tapped right away or mid-sentence.
+      this.state = 'active_popo';
+      this.popoStartedByPttDoubleTap = false;
       this.lastTapAt = 0;
       this.shortTapStreak = 0;
-      await this.stopRecordingForProcessing();
+      this.deps.playSound('popoLock');
+      this.emitHudState();
       return;
     }
 
     if (this.state === 'active_popo') {
+      const elapsed = Date.now() - (this.recordingStartedAt ?? Date.now());
+      if (this.popoStartedByPttDoubleTap && elapsed < DICTATION_DEBOUNCE_MS) {
+        // Ctrl+Win just entered Hands-Free via double-tap moments before Space in Ctrl+Win+Space;
+        // keep Hands-Free locked instead of immediately stopping an empty recording.
+        this.popoStartedByPttDoubleTap = false;
+        return;
+      }
+      this.popoStartedByPttDoubleTap = false;
       this.lastTapAt = 0;
       this.shortTapStreak = 0;
       await this.stopRecordingForProcessing();
       return;
     }
 
+    if (
+      this.lastPopoStoppedByPttAt > 0 &&
+      Date.now() - this.lastPopoStoppedByPttAt < DICTATION_DEBOUNCE_MS
+    ) {
+      // Ignore the trailing Space of a Ctrl+Win+Space chord whose Ctrl+Win just stopped Hands-Free.
+      this.lastPopoStoppedByPttAt = 0;
+      return;
+    }
+
+    this.lastPopoStoppedByPttAt = 0;
+    this.popoStartedByPttDoubleTap = false;
     this.lastTapAt = 0;
     this.shortTapStreak = 0;
     await this.startRecordingSession('active_popo');
@@ -694,6 +963,8 @@ export class DictationStateMachine {
 
     this.lastTapAt = 0;
     this.shortTapStreak = 0;
+    this.popoStartedByPttDoubleTap = false;
+    this.lastPopoStoppedByPttAt = 0;
     this.sessionId = null;
     this.recordingStartedAt = null;
     this.activeForegroundApp = null;
@@ -730,6 +1001,8 @@ export class DictationStateMachine {
     this.processingAbortController = null;
     this.lastTapAt = 0;
     this.shortTapStreak = 0;
+    this.popoStartedByPttDoubleTap = false;
+    this.lastPopoStoppedByPttAt = 0;
     this.sessionId = null;
     this.recordingStartedAt = null;
     this.activeForegroundApp = null;
@@ -934,63 +1207,56 @@ export class DictationStateMachine {
     this.deps.playSound('paste');
     this.emitHudState();
 
-    scheduleCorrectionWatch(
-      {
-        pastedText: textToPaste,
+    if (this.deps.platform.startEditWatch) {
+      const pasteId = crypto.randomUUID();
+      this.activePasteWatch = {
+        pasteId,
         historyId: historyEntry.id,
-        targetAppName: capturedApp.processName,
-        targetWindowTitle: capturedApp.title,
-        readFocusedText: this.deps.platform.readFocusedText
-          ? () => this.deps.platform.readFocusedText!()
-          : undefined,
-        onCorrectedText: ({ historyId, correctedText }) => {
-          if (this.disposed || !historyId) return;
-          this.deps.db.setHistoryCorrectedText(historyId, correctedText);
+        pastedText: textToPaste,
+        appName: capturedApp.processName,
+      };
+      void this.deps.platform
+        .startEditWatch({
+          pasteId,
+          pastedText: textToPaste,
+          targetProcessName: capturedApp.processName,
+        })
+        .catch(() => {});
+    } else {
+      const pendingBatch: CorrectionCandidate[] = [];
+      let batchTimer: ReturnType<typeof setTimeout> | null = null;
+      let batchAppName = capturedApp.processName;
+      scheduleCorrectionWatch(
+        {
+          pastedText: textToPaste,
+          historyId: historyEntry.id,
+          targetAppName: capturedApp.processName,
+          targetWindowTitle: capturedApp.title,
+          readFocusedText: this.deps.platform.readFocusedText
+            ? () => this.deps.platform.readFocusedText!()
+            : undefined,
+          onCorrectedText: ({ historyId, correctedText }) => {
+            if (this.disposed || !historyId) return;
+            this.deps.db.setHistoryCorrectedText(historyId, correctedText);
+          },
         },
-      },
-      (candidate) => {
-        if (this.disposed) return;
-        const seenCount = recordCorrectionSighting(candidate.phrase, candidate.replacement);
-        const autoPromote = shouldAutoPromoteCorrection(
-          candidate.phrase,
-          candidate.replacement,
-          seenCount
-        );
-
-        if (autoPromote) {
-          const phraseLower = candidate.phrase.trim().toLowerCase();
-          const alreadyExists = this.deps.db
-            .listDictionary()
-            .some((d) => d.phrase.trim().toLowerCase() === phraseLower);
-          if (!alreadyExists && phraseLower !== candidate.replacement.trim().toLowerCase()) {
-            this.deps.db.upsertDictionary({
-              phrase: candidate.phrase,
-              replacement: candidate.replacement,
-              enabled: true,
-            });
-            this.deps.onSuggestionsUpdated?.();
-            this.showTransientToast(
-              `Learned: "${candidate.phrase}" → "${candidate.replacement}"`,
-              'info'
-            );
-            return;
+        (candidate) => {
+          if (this.disposed) return;
+          batchAppName = candidate.appName || batchAppName;
+          pendingBatch.push({
+            phrase: candidate.phrase,
+            replacement: candidate.replacement,
+          });
+          if (!batchTimer) {
+            batchTimer = setTimeout(() => {
+              batchTimer = null;
+              const batch = pendingBatch.splice(0, pendingBatch.length);
+              this.processCorrectionCandidates(batch, batchAppName);
+            }, 0);
           }
         }
-
-        const created = this.deps.db.addDictionarySuggestion({
-          phrase: candidate.phrase,
-          replacement: candidate.replacement,
-          appName: candidate.appName,
-        });
-        if (created) {
-          this.deps.onSuggestionsUpdated?.();
-          this.showTransientToast(
-            `Suggested: "${candidate.phrase}" → "${candidate.replacement}"`,
-            'info'
-          );
-        }
-      }
-    );
+      );
+    }
   }
 
   async handlePasteLast(): Promise<void> {
@@ -1166,6 +1432,10 @@ export class DictationStateMachine {
     this.clearSessionTimers();
     this.clearErrorResetTimer();
     this.clearSuggestionToastTimer();
+    this.clearLearnedNoticeTimer();
+    this.activeLearnedNotice = null;
+    this.activePasteWatch = null;
+    void this.deps.platform.stopEditWatch?.(false, 'dispose').catch(() => {});
     this.sessionId = null;
     if (this.audioMutedByUs) {
       this.audioMutedByUs = false;

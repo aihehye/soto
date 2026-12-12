@@ -37,6 +37,7 @@ function createHarness(opts?: {
   asrError?: Error;
   neuralCleanup?: (request: HexCleanupRequest) => Promise<string>;
   selectAllResult?: { ok: boolean; text?: string; previousClipboard?: string; error?: string };
+  enableNativeEditWatch?: boolean;
 }) {
   const { dir, dbPath } = createTempDbPath();
   const db = new AppDatabase(dbPath, 'win32');
@@ -54,6 +55,7 @@ function createHarness(opts?: {
   const pasteCalls: PlatformPasteOptions[] = [];
   const copyCalls: string[] = [];
   const muteCalls: number[][] = [];
+  const editWatchStarts: Array<{ pasteId: string; pastedText: string; targetProcessName?: string }> = [];
   let unmuteCount = 0;
   const transcribeCalls: TranscribeRequest[] = [];
 
@@ -89,6 +91,18 @@ function createHarness(opts?: {
           async selectAllAndCopy() {
             return opts.selectAllResult!;
           },
+        }
+      : {}),
+    ...(opts?.enableNativeEditWatch
+      ? {
+          async startEditWatch(watchOpts: {
+            pasteId: string;
+            pastedText: string;
+            targetProcessName?: string;
+          }) {
+            editWatchStarts.push(watchOpts);
+          },
+          async stopEditWatch() {},
         }
       : {}),
     async muteOtherAudio(excludePids) {
@@ -171,6 +185,7 @@ function createHarness(opts?: {
     pasteCalls,
     copyCalls,
     muteCalls,
+    editWatchStarts,
     getUnmuteCount: () => unmuteCount,
     transcribeCalls,
     cleanup,
@@ -867,6 +882,151 @@ describe('Hex neural cleanup during dictation', () => {
       });
       assert.equal(h.transcribeCalls.length, 3);
       assert.equal(h.pasteCalls.at(-1)?.text, 'preflight fast result');
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('auto-learns from native before/after edit observation, pops Flow Bar learnedNotice, and supports 1-click Undo', async (t) => {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+    const h = createHarness({
+      asrText: 'check how vespa flow handles this',
+      enableNativeEditWatch: true,
+    });
+    try {
+      await submit(h, () => t.mock.timers.tick(650));
+      assert.equal(h.editWatchStarts.length, 1);
+      const watch = h.editWatchStarts[0];
+      assert.equal(watch.pastedText, 'check how vespa flow handles this');
+
+      h.sm.handleNativeEditObserved({
+        pasteId: watch.pasteId,
+        pastedText: watch.pastedText,
+        initialText: 'Header.\ncheck how vespa flow handles this\nFooter.',
+        finalText: 'Header.\ncheck how Wispr Flow handles this\nFooter.',
+        processName: 'notepad.exe',
+        title: 'Untitled - Notepad',
+        endReason: 'enter',
+        keystrokes: 12,
+      });
+
+      const learned = h.db.listDictionary().find((d) => d.replacement === 'Wispr Flow');
+      assert.ok(learned, 'expected Wispr Flow to be auto-added to dictionary');
+      assert.equal(learned.phrase, 'vespa flow');
+
+      const notice = h.hudEvents.at(-1)?.learnedNotice;
+      assert.ok(notice);
+      assert.equal(notice.kind, 'auto-added');
+      assert.deepEqual(notice.terms, ['Wispr Flow']);
+      assert.equal(h.sounds.at(-1), 'achievement');
+
+      const removed = h.sm.undoAutoLearned(notice.id);
+      assert.equal(removed, 1);
+      assert.equal(h.db.listDictionary().find((d) => d.id === learned.id), undefined);
+      assert.equal(h.hudEvents.at(-1)?.learnedNotice, undefined);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('shows compact Flow Bar suggestion notice for low-phonetic edits and promotes on Add', async (t) => {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+    const h = createHarness({
+      asrText: 'post this on Twitter today',
+      enableNativeEditWatch: true,
+    });
+    try {
+      await submit(h, () => t.mock.timers.tick(650));
+      const watch = h.editWatchStarts[0];
+
+      h.sm.handleNativeEditObserved({
+        pasteId: watch.pasteId,
+        pastedText: watch.pastedText,
+        initialText: 'post this on Twitter today',
+        finalText: 'post this on X today',
+        processName: 'notepad.exe',
+        title: 'Untitled - Notepad',
+        endReason: 'idle',
+        keystrokes: 4,
+      });
+
+      const notice = h.hudEvents.at(-1)?.learnedNotice;
+      assert.ok(notice);
+      assert.equal(notice.kind, 'suggested');
+      assert.deepEqual(notice.terms, ['X']);
+      assert.equal(h.db.listDictionarySuggestions().length, 1);
+
+      const accepted = h.sm.acceptSuggestedNotice(notice.id);
+      assert.equal(accepted, 1);
+      assert.equal(h.db.listDictionarySuggestions().length, 0);
+      assert.ok(h.db.listDictionary().some((d) => d.phrase === 'Twitter' && d.replacement === 'X'));
+      assert.equal(h.hudEvents.at(-1)?.learnedNotice, undefined);
+      assert.equal(h.sounds.at(-1), 'success');
+    } finally {
+      h.cleanup();
+    }
+  });
+});
+
+describe('Hands-Free Ctrl+Win+Space transitions', () => {
+  it('locks active_ptt into active_popo on Ctrl+Win+Space even after holding Ctrl+Win > 500ms', async (t) => {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+    const h = createHarness();
+    try {
+      await h.sm.handlePttDown();
+      assert.equal(h.sm.getState(), 'active_ptt');
+
+      // Hold Ctrl+Win for > 500ms while speaking, then tap Space to lock hands-free
+      t.mock.timers.tick(1200);
+      await h.sm.handleHandsFreeToggle();
+      assert.equal(h.sm.getState(), 'active_popo');
+      assert.equal(h.sounds.at(-1), 'popoLock');
+      assert.equal(h.recordCommands.at(-1)?.action, 'start');
+
+      // Pressing Ctrl+Win+Space again stops hands-free cleanly
+      t.mock.timers.tick(800);
+      await h.sm.handlePttDown();
+      assert.equal(h.sm.getState(), 'processing');
+      // Trailing Space from the same Ctrl+Win+Space chord is ignored even if processing ends immediately
+      await h.sm.handleAudioSubmitted({
+        sessionId: h.recordCommands[0].sessionId,
+        wavBuffer: Buffer.from([1, 2, 3, 4]),
+        speechDurationMs: 1200,
+        totalDurationMs: 2000,
+      });
+      assert.equal(h.sm.getState(), 'resting');
+      t.mock.timers.tick(25);
+      await h.sm.handleHandsFreeToggle();
+      assert.equal(h.sm.getState(), 'resting');
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('keeps active_popo locked when Ctrl+Win+Space follows a short Ctrl+Win tap within double-tap window', async (t) => {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+    const h = createHarness();
+    try {
+      // Initial short Ctrl+Win tap
+      await h.sm.handlePttDown();
+      t.mock.timers.tick(90);
+      await h.sm.handlePttUp();
+      assert.equal(h.sm.getState(), 'resting');
+
+      // User presses Ctrl+Win+Space 150ms later: Ctrl+Win enters active_popo via double-tap,
+      // and trailing Space 25ms later must NOT immediately stop the new hands-free session.
+      t.mock.timers.tick(150);
+      await h.sm.handlePttDown();
+      assert.equal(h.sm.getState(), 'active_popo');
+
+      t.mock.timers.tick(25);
+      await h.sm.handleHandsFreeToggle();
+      assert.equal(h.sm.getState(), 'active_popo');
+
+      // Stopping hands-free later works normally
+      t.mock.timers.tick(700);
+      await h.sm.handleHandsFreeToggle();
+      assert.equal(h.sm.getState(), 'processing');
     } finally {
       h.cleanup();
     }

@@ -31,6 +31,12 @@ interface HelperMessage {
   isTerminal?: boolean;
   text?: string;
   reason?: string;
+  pasteId?: string;
+  pastedText?: string;
+  initialText?: string;
+  finalText?: string;
+  endReason?: string;
+  keystrokes?: number;
 }
 
 interface PendingRequest {
@@ -277,6 +283,20 @@ export class WindowsBridge implements PlatformBridge {
           handlers.onShortcutCaptured(msg.shortcut);
         }
         break;
+      case 'edit-observed':
+        if (typeof msg.finalText === 'string' && typeof msg.pastedText === 'string') {
+          handlers.onEditObserved?.({
+            pasteId: typeof msg.pasteId === 'string' ? msg.pasteId : '',
+            pastedText: msg.pastedText,
+            initialText: typeof msg.initialText === 'string' ? msg.initialText : '',
+            finalText: msg.finalText,
+            processName: typeof msg.processName === 'string' ? msg.processName : '',
+            title: typeof msg.title === 'string' ? msg.title : '',
+            endReason: typeof msg.endReason === 'string' ? msg.endReason : 'unknown',
+            keystrokes: typeof msg.keystrokes === 'number' ? msg.keystrokes : 0,
+          });
+        }
+        break;
       case 'error':
         console.warn('[WindowsBridge] helper reported error:', msg.message ?? 'unknown');
         break;
@@ -412,6 +432,36 @@ export class WindowsBridge implements PlatformBridge {
       };
     } catch {
       return { ok: false, reason: 'error' };
+    }
+  }
+
+  async startEditWatch(options: {
+    pasteId: string;
+    pastedText: string;
+    targetProcessName?: string;
+  }): Promise<void> {
+    if (!this.proc) return;
+    try {
+      await this.sendCommand(
+        'watch-edit',
+        {
+          pasteId: options.pasteId,
+          pastedText: options.pastedText,
+          targetProcessName: options.targetProcessName ?? '',
+        },
+        2000
+      );
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  async stopEditWatch(flush = false, reason = 'stopped'): Promise<void> {
+    if (!this.proc) return;
+    try {
+      await this.sendCommand('stop-watch-edit', { flush, reason }, 1500);
+    } catch {
+      // Non-fatal
     }
   }
 

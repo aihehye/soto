@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, Mic, Square, X } from 'lucide-react';
+import { AlertCircle, Mic, Sparkles, Square, X } from 'lucide-react';
 import type { HudPayload, MicProfile } from '@shared/types';
 import { audioPlayer } from '../shared/audioPlayer';
 import {
@@ -21,11 +21,21 @@ const INITIAL_HUD: HudPayload = {
   handsFreeLabel: 'Ctrl+Win+Space',
 };
 
+function formatQuotedTerms(terms: string[]): string {
+  const quoted = terms.map((t) => `“${t}”`);
+  try {
+    return new Intl.ListFormat('en', { style: 'long', type: 'conjunction' }).format(quoted);
+  } catch {
+    return quoted.join(', ');
+  }
+}
+
 export const HudApp: React.FC = () => {
   const [payload, setPayload] = useState<HudPayload>(INITIAL_HUD);
   const [liveBars, setLiveBars] = useState<number[]>(DEFAULT_BARS);
   const [dismissedToastKey, setDismissedToastKey] = useState<string | null>(null);
   const [localErrorToast, setLocalErrorToast] = useState<string | null>(null);
+  const [noticeHovered, setNoticeHovered] = useState(false);
 
   const captureRef = useRef<MicCaptureSession | null>(null);
   const startingCaptureRef = useRef<Promise<MicCaptureSession | null> | null>(null);
@@ -109,6 +119,9 @@ export const HudApp: React.FC = () => {
       }
       if (next.toastMessage) {
         setDismissedToastKey(null);
+      }
+      if (!next.learnedNotice) {
+        setNoticeHovered(false);
       }
       if (next.state !== 'error') {
         setLocalErrorToast(null);
@@ -322,6 +335,18 @@ export const HudApp: React.FC = () => {
     void window.sotoHud?.openContextMenu().catch(() => {});
   }, []);
 
+  const handleNoticeEnter = useCallback(() => {
+    setNoticeHovered(true);
+    handlePointerEnter();
+    void window.sotoHud?.sendAction({ type: 'pause-notice', value: true }).catch(() => {});
+  }, [handlePointerEnter]);
+
+  const handleNoticeLeave = useCallback(() => {
+    setNoticeHovered(false);
+    handlePointerLeave();
+    void window.sotoHud?.sendAction({ type: 'pause-notice', value: false }).catch(() => {});
+  }, [handlePointerLeave]);
+
   const isVertical = payload.dockPosition === 'left' || payload.dockPosition === 'right';
   const isRecording = payload.state === 'active_ptt' || payload.state === 'active_popo';
 
@@ -332,10 +357,12 @@ export const HudApp: React.FC = () => {
     return liveBars;
   }, [isRecording, liveBars, payload.audioLevels]);
 
+  const learnedNotice = payload.learnedNotice;
   const activeToastMessage = localErrorToast || payload.toastMessage || '';
   const toastKey = `${payload.state}:${activeToastMessage}`;
-  const showToast = Boolean(activeToastMessage) && dismissedToastKey !== toastKey;
-  const showReadyTooltip = payload.state === 'ready' && !showToast;
+  const showLearnedCard = Boolean(learnedNotice && learnedNotice.terms.length > 0);
+  const showToast = !showLearnedCard && Boolean(activeToastMessage) && dismissedToastKey !== toastKey;
+  const showReadyTooltip = payload.state === 'ready' && !showToast && !showLearnedCard;
 
   const pillAccentStyle = useMemo<React.CSSProperties | undefined>(() => {
     if (!payload.palette?.accent) return undefined;
@@ -372,6 +399,82 @@ export const HudApp: React.FC = () => {
                 {payload.micProfile === 'noisy' ? 'Outside' : 'Quiet'}
               </button>
             )}
+          </div>
+        )}
+
+        {showLearnedCard && learnedNotice && (
+          <div
+            key={learnedNotice.id}
+            className={`hud-learned-card ${noticeHovered ? 'paused' : ''}`}
+            onMouseEnter={handleNoticeEnter}
+            onMouseLeave={handleNoticeLeave}
+            role="status"
+            aria-live="polite"
+          >
+            <div className="hud-learned-content">
+              <span className="hud-learned-icon" aria-hidden="true">
+                <Sparkles size={13} strokeWidth={2.2} />
+              </span>
+              <span className="hud-learned-text">
+                {learnedNotice.kind === 'auto-added'
+                  ? `Added ${formatQuotedTerms(learnedNotice.terms)} to your Dictionary`
+                  : `Add ${formatQuotedTerms(learnedNotice.terms)} to Dictionary?`}
+              </span>
+              <div className="hud-learned-actions">
+                {learnedNotice.kind === 'auto-added' ? (
+                  <button
+                    type="button"
+                    className="hud-learned-btn"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setNoticeHovered(false);
+                      handlePointerLeave();
+                      void window.sotoHud
+                        ?.sendAction({ type: 'undo-learned', value: learnedNotice.id })
+                        .catch(() => {});
+                    }}
+                  >
+                    Undo
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="hud-learned-btn primary"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setNoticeHovered(false);
+                      handlePointerLeave();
+                      void window.sotoHud
+                        ?.sendAction({ type: 'accept-suggested', value: learnedNotice.id })
+                        .catch(() => {});
+                    }}
+                  >
+                    Add
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="hud-toast-dismiss"
+                  aria-label="Dismiss"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setNoticeHovered(false);
+                    handlePointerLeave();
+                    void window.sotoHud
+                      ?.sendAction({ type: 'dismiss-notice', value: learnedNotice.id })
+                      .catch(() => {});
+                  }}
+                >
+                  <X size={10} />
+                </button>
+              </div>
+            </div>
+            <div className="hud-learned-progress-track" aria-hidden="true">
+              <div
+                className="hud-learned-progress"
+                style={{ animationDuration: `${learnedNotice.durationMs}ms` }}
+              />
+            </div>
           </div>
         )}
 

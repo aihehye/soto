@@ -59,26 +59,103 @@ internal static class WindowsHotkeys
 
         Press(NativeMethods.VK_LCONTROL);
         Press(NativeMethods.VK_LWIN);
+        bool spaceDownSwallowed = Press(NativeMethods.VK_SPACE);
+        bool spaceRepeatSwallowed = Press(NativeMethods.VK_SPACE);
+        bool spaceUpSwallowed = Release(NativeMethods.VK_SPACE);
+        Release(NativeMethods.VK_LCONTROL);
+        Release(NativeMethods.VK_LWIN);
+        ExpectTrue(spaceDownSwallowed && spaceRepeatSwallowed && spaceUpSwallowed, "Ctrl+Win+Space must swallow Space down/repeat/up");
+        ExpectTrue(_winMaskCount > 0, "Ctrl+Win+Space must mask the Windows Start Menu");
+        ExpectEvents(output, "ptt-down", "hands-free-pressed");
+
+        // Win+L lock screen drops both Win and 'L' key-ups; Ctrl+Win+Space must still match and swallow Space.
+        Press(NativeMethods.VK_LWIN);
+        Press('L');
+        Down.Remove(NativeMethods.VK_LWIN);
+        Down.Remove('L');
+        Press(NativeMethods.VK_LCONTROL);
+        Press(NativeMethods.VK_LWIN);
+        bool spaceAfterLockSwallowed = Press(NativeMethods.VK_SPACE);
+        Release(NativeMethods.VK_SPACE);
+        Release(NativeMethods.VK_LWIN);
+        Release(NativeMethods.VK_LCONTROL);
+        ExpectTrue(spaceAfterLockSwallowed, "Ctrl+Win+Space must still swallow Space after a dropped Win+L key-up");
+        ExpectEvents(output, "ptt-down", "hands-free-pressed");
+
+        // Tapping Space twice while holding Ctrl+Win toggles hands-free cleanly without re-firing PTT.
+        Press(NativeMethods.VK_LCONTROL);
+        Press(NativeMethods.VK_LWIN);
+        Press(NativeMethods.VK_SPACE);
+        Release(NativeMethods.VK_SPACE);
         Press(NativeMethods.VK_SPACE);
         Release(NativeMethods.VK_SPACE);
         Release(NativeMethods.VK_LWIN);
         Release(NativeMethods.VK_LCONTROL);
+        ExpectEvents(output, "ptt-down", "hands-free-pressed", "hands-free-pressed");
+
+        // Releasing Win while keeping Ctrl held clears _pttSwallowedToHandsFree so pressing Win again triggers PTT.
+        Press(NativeMethods.VK_LCONTROL);
+        Press(NativeMethods.VK_LWIN);
+        Press(NativeMethods.VK_SPACE);
+        Release(NativeMethods.VK_SPACE);
+        Release(NativeMethods.VK_LWIN);
+        Press(NativeMethods.VK_LWIN);
+        Release(NativeMethods.VK_LWIN);
+        Release(NativeMethods.VK_LCONTROL);
+        ExpectEvents(output, "ptt-down", "hands-free-pressed", "ptt-down", "ptt-up");
+
+        // Pressing Ctrl+Space+Win (Space before Win) triggers hands-free directly and masks Win menu.
+        _winMaskCount = 0;
+        Press(NativeMethods.VK_LCONTROL);
+        bool earlySpaceSwallowed = Press(NativeMethods.VK_SPACE);
+        Press(NativeMethods.VK_LWIN);
+        bool earlySpaceUpSwallowed = Release(NativeMethods.VK_SPACE);
+        Release(NativeMethods.VK_LCONTROL);
+        Release(NativeMethods.VK_LWIN);
+        ExpectTrue(!earlySpaceSwallowed && !earlySpaceUpSwallowed, "Un-swallowed Space down must not swallow Space up");
+        ExpectTrue(_winMaskCount > 0, "Ctrl+Space+Win must mask the Windows Start Menu");
+        ExpectEvents(output, "hands-free-pressed");
+
+        // Recover if Space key-up was lost (e.g. UAC while holding Ctrl+Win+Space).
+        Press(NativeMethods.VK_LCONTROL);
+        Press(NativeMethods.VK_LWIN);
+        Press(NativeMethods.VK_SPACE);
+        Down.Remove(NativeMethods.VK_LCONTROL);
+        Down.Remove(NativeMethods.VK_LWIN);
+        Down.Remove(NativeMethods.VK_SPACE);
+        Press('A');
+        Release('A');
+        bool normalSpaceSwallowed = Press(NativeMethods.VK_SPACE);
+        Release(NativeMethods.VK_SPACE);
+        ExpectTrue(!normalSpaceSwallowed, "Normal Space must recover after a lost swallowed Space key-up");
         ExpectEvents(output, "ptt-down", "hands-free-pressed");
 
         Console.SetOut(stdout);
         Console.WriteLine("Windows hotkey sequences passed.");
     }
 
-    private static void Press(int vk)
+    private static int _winMaskCount = 0;
+
+    private static bool Press(int vk)
     {
-        Program.ProcessKeyboardEvent(vk, true, false, Down.Contains);
-        Down.Add(vk);
+        bool swallowed = Program.ProcessKeyboardEvent(vk, true, false, Down.Contains, () => _winMaskCount++);
+        if (!swallowed) Down.Add(vk);
+        return swallowed;
     }
 
-    private static void Release(int vk)
+    private static bool Release(int vk)
     {
-        Program.ProcessKeyboardEvent(vk, false, false, Down.Contains);
+        bool swallowed = Program.ProcessKeyboardEvent(vk, false, false, Down.Contains, () => _winMaskCount++);
         Down.Remove(vk);
+        return swallowed;
+    }
+
+    private static void ExpectTrue(bool condition, string message)
+    {
+        if (!condition)
+        {
+            throw new InvalidOperationException(message);
+        }
     }
 
     private static void ExpectEvents(StringWriter output, params string[] expected)

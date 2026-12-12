@@ -45,6 +45,10 @@ namespace SotoHelper
         private static uint _pendingRestoreSeq = 0;
         private static System.Windows.Forms.Timer _restoreTimer = null;
 
+        private static readonly object EditWatchLock = new object();
+        private static EditWatchState _activeEditWatch = null;
+        private static volatile bool _editWatchActive = false;
+
         [STAThread]
         public static void Main(string[] args)
         {
@@ -76,6 +80,7 @@ namespace SotoHelper
 
         private static void SafeCleanup()
         {
+            try { StopActiveEditWatch(false, "shutdown"); } catch { }
             try { AudioMuter.UnmuteAll(); } catch { }
             try
             {
@@ -185,6 +190,21 @@ namespace SotoHelper
                         Reply(id, res);
                     }) { IsBackground = true };
                     uiaThread.Start();
+                    break;
+
+                case "watch-edit":
+                    string watchPasteId = cmd.ContainsKey("pasteId") ? Convert.ToString(cmd["pasteId"]) : "";
+                    string watchPastedText = cmd.ContainsKey("pastedText") ? Convert.ToString(cmd["pastedText"]) : "";
+                    string watchTargetProc = cmd.ContainsKey("targetProcessName") ? Convert.ToString(cmd["targetProcessName"]) : "";
+                    StartEditWatch(watchPasteId, watchPastedText, watchTargetProc);
+                    Reply(id, new Dictionary<string, object> { { "ok", true } });
+                    break;
+
+                case "stop-watch-edit":
+                    bool flushBeforeStop = cmd.ContainsKey("flush") && Convert.ToBoolean(cmd["flush"]);
+                    string stopReason = cmd.ContainsKey("reason") ? Convert.ToString(cmd["reason"]) : "stopped";
+                    StopActiveEditWatch(flushBeforeStop, stopReason);
+                    Reply(id, new Dictionary<string, object> { { "ok", true } });
                     break;
 
                 case "paste-text":
@@ -343,23 +363,28 @@ namespace SotoHelper
                 bool isUp = msg == NativeMethods.WM_KEYUP || msg == NativeMethods.WM_SYSKEYUP;
                 var hook = Marshal.PtrToStructure<NativeMethods.KBDLLHOOKSTRUCT>(lParam);
                 bool isInjected = (hook.flags & NativeMethods.LLKHF_INJECTED) != 0;
-                if ((isDown || isUp) && ProcessKeyboardEvent((int)hook.vkCode, isDown, isInjected, IsKeyDown))
+                if ((isDown || isUp) && ProcessKeyboardEvent((int)hook.vkCode, isDown, isInjected, IsKeyDown, SendWinMenuMaskKey))
                 {
                     return (IntPtr)1;
+                }
+                if (isDown && !isInjected && _editWatchActive)
+                {
+                    NotifyEditWatchKeyDown((int)hook.vkCode);
                 }
             }
             return NativeMethods.CallNextHookEx(_kbHook, nCode, wParam, lParam);
         }
 
-        internal static bool ProcessKeyboardEvent(int vk, bool isDown, bool isInjected, Predicate<int> isKeyDown)
+        internal static bool ProcessKeyboardEvent(int vk, bool isDown, bool isInjected, Predicate<int> isKeyDown, Action maskWinMenu = null)
         {
             if (isInjected) return false;
 
             bool swallow = false;
+            bool shouldMaskWin = false;
 
             lock (ShortcutLock)
             {
-                DiscardReleasedModifiers(vk, isKeyDown);
+                DiscardReleasedKeys(vk, isDown, isKeyDown);
                 if (isDown)
                 {
                     bool newlyPressed = PressedVks.Add(vk);
@@ -391,16 +416,19 @@ namespace SotoHelper
                         {
                             if (_cancel != null && _cancel.MatchesExact(PressedVks))
                             {
+                                if (HasWinPressed(PressedVks)) shouldMaskWin = true;
                                 Emit(new Dictionary<string, object> { { "event", "cancel-pressed" } });
                             }
                             if (_pasteLast != null && _pasteLast.MatchesExact(PressedVks))
                             {
                                 if (!IsModifierVk(vk)) { swallow = true; SwallowedTriggerVks.Add(vk); }
+                                if (HasWinPressed(PressedVks)) shouldMaskWin = true;
                                 Emit(new Dictionary<string, object> { { "event", "paste-last-pressed" } });
                             }
                             if (_copyLast != null && _copyLast.MatchesExact(PressedVks))
                             {
                                 if (!IsModifierVk(vk)) { swallow = true; SwallowedTriggerVks.Add(vk); }
+                                if (HasWinPressed(PressedVks)) shouldMaskWin = true;
                                 Emit(new Dictionary<string, object> { { "event", "copy-last-pressed" } });
                             }
 
@@ -408,13 +436,18 @@ namespace SotoHelper
                             if (_handsFree != null && _handsFree.MatchesExact(PressedVks))
                             {
                                 if (!IsModifierVk(vk)) { swallow = true; SwallowedTriggerVks.Add(vk); }
-                                if (_pttActive) _pttSwallowedToHandsFree = true;
+                                if (_pttActive || (_ptt != null && _ptt.MatchesActive(PressedVks)))
+                                {
+                                    _pttSwallowedToHandsFree = true;
+                                }
                                 _pttActive = false;
+                                if (HasWinPressed(PressedVks)) shouldMaskWin = true;
                                 Emit(new Dictionary<string, object> { { "event", "hands-free-pressed" } });
                             }
-                        else if (_ptt != null && _ptt.ContainsVk(vk) && _ptt.MatchesActive(PressedVks) && !_pttActive && !_pttSwallowedToHandsFree)
+                            else if (_ptt != null && _ptt.ContainsVk(vk) && _ptt.MatchesActive(PressedVks) && !_pttActive && !_pttSwallowedToHandsFree)
                             {
                                 _pttActive = true;
+                                if (HasWinPressed(PressedVks)) shouldMaskWin = true;
                                 Emit(new Dictionary<string, object> { { "event", "ptt-down" } });
                             }
                             else if (_pttActive && !IsPartOfShortcut(vk, _ptt) && !IsModifierVk(vk))
@@ -457,34 +490,75 @@ namespace SotoHelper
                         Emit(new Dictionary<string, object> { { "event", "ptt-up" } });
                     }
 
-                    if (PressedVks.Count == 0)
+                    if (_ptt == null || !_ptt.MatchesActive(PressedVks))
                     {
                         _pttSwallowedToHandsFree = false;
                     }
                 }
             }
 
+            if (shouldMaskWin && maskWinMenu != null)
+            {
+                maskWinMenu();
+            }
+
             return swallow;
         }
 
-        private static void DiscardReleasedModifiers(int eventVk, Predicate<int> isKeyDown)
+        private static bool HasWinPressed(HashSet<int> pressed)
         {
-            // Windows updates the event key's async state after the keyboard hook returns.
-            // Trust this event for that key. Only remove cached modifiers; injected downs never add them.
+            return pressed.Contains(NativeMethods.VK_LWIN) || pressed.Contains(NativeMethods.VK_RWIN);
+        }
+
+        private static bool HasAnyModifierPressed(HashSet<int> pressed)
+        {
+            foreach (var vk in pressed)
+            {
+                if (IsModifierVk(vk)) return true;
+            }
+            return false;
+        }
+
+        private static void DiscardReleasedKeys(int eventVk, bool isDown, Predicate<int> isKeyDown)
+        {
+            // Windows updates the event key's async state after the keyboard hook returns,
+            // and never marks swallowed trigger keys as down in GetAsyncKeyState.
+            // Discard any other cached key (modifier or non-modifier, e.g. 'L' from Win+L
+            // or keys whose key-up was lost to UAC/elevated apps) that is no longer down.
             int removed = PressedVks.RemoveWhere(vk =>
             {
-                if (vk == eventVk || !IsModifierVk(vk) || isKeyDown(vk)) return false;
+                if (vk == eventVk || SwallowedTriggerVks.Contains(vk) || isKeyDown(vk)) return false;
                 CaptureSeenVks.Remove(vk);
                 return true;
             });
+
+            // Recover a swallowed trigger key whose key-up was lost (e.g. UAC while holding Space)
+            // once no modifiers are held and the user presses a different non-modifier key.
+            if (isDown && !IsModifierVk(eventVk) && SwallowedTriggerVks.Count > 0 && !HasAnyModifierPressed(PressedVks))
+            {
+                var staleSwallowed = SwallowedTriggerVks.Where(vk => vk != eventVk).ToList();
+                foreach (var svk in staleSwallowed)
+                {
+                    SwallowedTriggerVks.Remove(svk);
+                    if (PressedVks.Remove(svk))
+                    {
+                        CaptureSeenVks.Remove(svk);
+                        removed++;
+                    }
+                }
+            }
+
             if (removed == 0) return;
 
-            if (_pttActive && !_ptt.MatchesActive(PressedVks))
+            if (_pttActive && (_ptt == null || !_ptt.MatchesActive(PressedVks)))
             {
                 _pttActive = false;
                 Emit(new Dictionary<string, object> { { "event", "ptt-other-key" } });
             }
-            if (PressedVks.Count == 0) _pttSwallowedToHandsFree = false;
+            if (_ptt == null || !_ptt.MatchesActive(PressedVks))
+            {
+                _pttSwallowedToHandsFree = false;
+            }
         }
 
         private static IntPtr MouseHookCallback(int nCode, IntPtr wParam, IntPtr lParam)
@@ -496,7 +570,14 @@ namespace SotoHelper
                 bool isDown = false;
                 bool isUp = false;
 
-                if (msg == NativeMethods.WM_MBUTTONDOWN || msg == NativeMethods.WM_MBUTTONUP)
+                if (msg == NativeMethods.WM_LBUTTONDOWN || msg == NativeMethods.WM_RBUTTONDOWN)
+                {
+                    if (_editWatchActive)
+                    {
+                        NotifyEditWatchMouseClick();
+                    }
+                }
+                else if (msg == NativeMethods.WM_MBUTTONDOWN || msg == NativeMethods.WM_MBUTTONUP)
                 {
                     vk = NativeMethods.VK_MBUTTON;
                     isDown = msg == NativeMethods.WM_MBUTTONDOWN;
@@ -515,7 +596,7 @@ namespace SotoHelper
                 {
                     lock (ShortcutLock)
                     {
-                        DiscardReleasedModifiers(vk, IsKeyDown);
+                        DiscardReleasedKeys(vk, isDown, IsKeyDown);
                         if (isDown)
                         {
                             PressedVks.Add(vk);
@@ -661,6 +742,119 @@ namespace SotoHelper
             return text.Substring(text.Length - MaxFocusedTextLength);
         }
 
+        private static bool TryExtractElementText(AutomationElement el, out string extractedText, out bool hasTextPatternOrValue)
+        {
+            extractedText = null;
+            hasTextPatternOrValue = false;
+            if (el == null) return false;
+
+            object patternObj;
+
+            // 1. Prefer TextPattern first for multiline / Chromium / Electron / rich-text controls
+            try
+            {
+                if (el.TryGetCurrentPattern(TextPattern.Pattern, out patternObj))
+                {
+                    var tp = patternObj as TextPattern;
+                    if (tp != null && tp.DocumentRange != null)
+                    {
+                        hasTextPatternOrValue = true;
+                        string docText = null;
+                        try
+                        {
+                            string probe = tp.DocumentRange.GetText(MaxFocusedTextLength + 1);
+                            if (probe != null && probe.Length <= MaxFocusedTextLength)
+                            {
+                                docText = probe;
+                            }
+                            else
+                            {
+                                // Long document: read a window around the active selection/caret instead of truncating the tail
+                                try
+                                {
+                                    var sel = tp.GetSelection();
+                                    if (sel != null && sel.Length > 0 && sel[0] != null)
+                                    {
+                                        var windowRange = sel[0].Clone();
+                                        windowRange.MoveEndpointByUnit(System.Windows.Automation.Text.TextPatternRangeEndpoint.Start, System.Windows.Automation.Text.TextUnit.Character, -(MaxFocusedTextLength / 2));
+                                        windowRange.MoveEndpointByUnit(System.Windows.Automation.Text.TextPatternRangeEndpoint.End, System.Windows.Automation.Text.TextUnit.Character, MaxFocusedTextLength / 2);
+                                        docText = windowRange.GetText(MaxFocusedTextLength);
+                                    }
+                                }
+                                catch { }
+
+                                if (string.IsNullOrEmpty(docText))
+                                {
+                                    // Fallback to tail of document
+                                    try
+                                    {
+                                        var tailRange = tp.DocumentRange.Clone();
+                                        tailRange.MoveEndpointByUnit(System.Windows.Automation.Text.TextPatternRangeEndpoint.Start, System.Windows.Automation.Text.TextUnit.Document, 1);
+                                        tailRange.MoveEndpointByUnit(System.Windows.Automation.Text.TextPatternRangeEndpoint.Start, System.Windows.Automation.Text.TextUnit.Character, -MaxFocusedTextLength);
+                                        docText = tailRange.GetText(MaxFocusedTextLength);
+                                    }
+                                    catch
+                                    {
+                                        docText = probe != null ? probe.Substring(0, MaxFocusedTextLength) : "";
+                                    }
+                                }
+                            }
+                        }
+                        catch { }
+
+                        if (!string.IsNullOrEmpty(docText))
+                        {
+                            extractedText = CapFocusedText(docText);
+                            return true;
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            // 2. ValuePattern (standard Win32 / WPF / single-line inputs)
+            try
+            {
+                if (el.TryGetCurrentPattern(ValuePattern.Pattern, out patternObj))
+                {
+                    var vp = patternObj as ValuePattern;
+                    if (vp != null)
+                    {
+                        hasTextPatternOrValue = true;
+                        string val = vp.Current.Value;
+                        if (!string.IsNullOrEmpty(val))
+                        {
+                            extractedText = CapFocusedText(val);
+                            return true;
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            // 3. LegacyIAccessible.Value (UIA_LegacyIAccessibleValuePropertyId = 30093)
+            try
+            {
+                var legacyValueProp = AutomationProperty.LookupById(30093);
+                if (legacyValueProp != null)
+                {
+                    object legacyObj = el.GetCurrentPropertyValue(legacyValueProp, true);
+                    if (legacyObj != null && legacyObj != AutomationElement.NotSupported)
+                    {
+                        string legacyVal = legacyObj as string;
+                        if (!string.IsNullOrEmpty(legacyVal))
+                        {
+                            extractedText = CapFocusedText(legacyVal);
+                            return true;
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            return false;
+        }
+
         private static Dictionary<string, object> ReadFocusedText()
         {
             string procName = "";
@@ -688,12 +882,7 @@ namespace SotoHelper
                 }
 
                 bool isPassword = false;
-                try
-                {
-                    isPassword = focused.Current.IsPassword;
-                }
-                catch { }
-
+                try { isPassword = focused.Current.IsPassword; } catch { }
                 if (isPassword)
                 {
                     return new Dictionary<string, object>
@@ -705,90 +894,70 @@ namespace SotoHelper
                     };
                 }
 
-                string valueText = null;
-                bool hasValuePattern = false;
-                object patternObj;
-
-                try
-                {
-                    if (focused.TryGetCurrentPattern(ValuePattern.Pattern, out patternObj))
-                    {
-                        var vp = patternObj as ValuePattern;
-                        if (vp != null)
-                        {
-                            hasValuePattern = true;
-                            valueText = vp.Current.Value ?? "";
-                        }
-                    }
-                }
-                catch { }
-
-                if (hasValuePattern && !string.IsNullOrEmpty(valueText))
+                string text;
+                bool hasPatternOnFocused;
+                if (TryExtractElementText(focused, out text, out hasPatternOnFocused))
                 {
                     return new Dictionary<string, object>
                     {
                         { "ok", true },
-                        { "text", CapFocusedText(valueText) },
+                        { "text", text },
                         { "processName", procName },
                         { "title", title }
                     };
                 }
 
+                // Ancestor walk (up to 3 levels) for Chromium/Electron contenteditable inner nodes
+                bool hasPatternOnAncestor = false;
                 try
                 {
-                    if (focused.TryGetCurrentPattern(TextPattern.Pattern, out patternObj))
+                    AutomationElement cur = focused;
+                    for (int depth = 0; depth < 3; depth++)
                     {
-                        var tp = patternObj as TextPattern;
-                        if (tp != null && tp.DocumentRange != null)
+                        AutomationElement parent = TreeWalker.ControlViewWalker.GetParent(cur);
+                        if (parent == null) break;
+                        cur = parent;
+
+                        bool parentIsPassword = false;
+                        try { parentIsPassword = cur.Current.IsPassword; } catch { }
+                        if (parentIsPassword)
                         {
-                            string docText = tp.DocumentRange.GetText(MaxFocusedTextLength + 1) ?? "";
-                            if (docText.Length > MaxFocusedTextLength)
-                            {
-                                docText = docText.Substring(0, MaxFocusedTextLength);
-                            }
                             return new Dictionary<string, object>
                             {
-                                { "ok", true },
-                                { "text", docText },
+                                { "ok", false },
+                                { "reason", "password" },
                                 { "processName", procName },
                                 { "title", title }
                             };
                         }
-                    }
-                }
-                catch { }
 
-                try
-                {
-                    // UIA_LegacyIAccessibleValuePropertyId = 30093 (not exposed as a managed pattern in .NET 4 UIAutomationClient)
-                    var legacyValueProp = AutomationProperty.LookupById(30093);
-                    if (legacyValueProp != null)
-                    {
-                        object legacyObj = focused.GetCurrentPropertyValue(legacyValueProp, true);
-                        if (legacyObj != null && legacyObj != AutomationElement.NotSupported)
+                        ControlType ct = null;
+                        try { ct = cur.Current.ControlType; } catch { }
+                        if (ct == ControlType.Window) break;
+
+                        string ancestorText;
+                        bool ancestorHasPattern;
+                        if (TryExtractElementText(cur, out ancestorText, out ancestorHasPattern))
                         {
-                            string legacyVal = legacyObj as string;
-                            if (!string.IsNullOrEmpty(legacyVal))
+                            return new Dictionary<string, object>
                             {
-                                return new Dictionary<string, object>
-                                {
-                                    { "ok", true },
-                                    { "text", CapFocusedText(legacyVal) },
-                                    { "processName", procName },
-                                    { "title", title }
-                                };
-                            }
+                                { "ok", true },
+                                { "text", ancestorText },
+                                { "processName", procName },
+                                { "title", title }
+                            };
                         }
+                        if (ancestorHasPattern) hasPatternOnAncestor = true;
                     }
                 }
                 catch { }
 
-                if (hasValuePattern)
+                if (hasPatternOnFocused || hasPatternOnAncestor)
                 {
                     return new Dictionary<string, object>
                     {
                         { "ok", true },
-                        { "text", CapFocusedText(valueText ?? "") },
+                        { "text", "" },
                         { "processName", procName },
                         { "title", title }
                     };
@@ -812,6 +981,368 @@ namespace SotoHelper
                     { "processName", procName },
                     { "title", title }
                 };
+            }
+        }
+
+        // ---- Event-Driven Post-Paste Edit Observation ----
+        private sealed class EditWatchState
+        {
+            public string PasteId;
+            public string PastedText;
+            public string TargetProcessName;
+            public IntPtr TargetHwnd;
+            public string InitialText;
+            public string LastEditedText;
+            public string LastProcessName;
+            public string LastTitle;
+            public int KeystrokeCount;
+            public DateTime LastKeystrokeUtc;
+            public DateTime LastSnapshotUtc;
+            public bool LastKeyWasDelete;
+            public bool EnterPressed;
+            public bool MouseClicked;
+            public bool Cancelled;
+            public bool FlushOnCancel;
+            public string CancelReason;
+            public readonly AutoResetEvent WakeSignal = new AutoResetEvent(false);
+        }
+
+        private static void StartEditWatch(string pasteId, string pastedText, string targetProcessName)
+        {
+            StopActiveEditWatch(true, "replaced");
+            if (string.IsNullOrWhiteSpace(pastedText)) return;
+
+            var state = new EditWatchState
+            {
+                PasteId = pasteId ?? "",
+                PastedText = pastedText,
+                TargetProcessName = (targetProcessName ?? "").Trim().ToLowerInvariant(),
+                TargetHwnd = NativeMethods.GetForegroundWindow(),
+                InitialText = null,
+                LastEditedText = null,
+                LastProcessName = targetProcessName ?? "",
+                LastTitle = "",
+                KeystrokeCount = 0,
+                LastKeystrokeUtc = DateTime.MinValue,
+                LastSnapshotUtc = DateTime.MinValue,
+                LastKeyWasDelete = false,
+                EnterPressed = false,
+                MouseClicked = false,
+                Cancelled = false,
+                FlushOnCancel = false,
+                CancelReason = ""
+            };
+
+            lock (EditWatchLock)
+            {
+                _activeEditWatch = state;
+                _editWatchActive = true;
+            }
+
+            var worker = new Thread(() => RunEditWatchLoop(state)) { IsBackground = true };
+            worker.Start();
+        }
+
+        private static void StopActiveEditWatch(bool flushIfEdited, string reason)
+        {
+            EditWatchState prev;
+            lock (EditWatchLock)
+            {
+                prev = _activeEditWatch;
+                _activeEditWatch = null;
+                _editWatchActive = false;
+                if (prev != null)
+                {
+                    prev.FlushOnCancel = flushIfEdited;
+                    prev.CancelReason = reason ?? "stopped";
+                    prev.Cancelled = true;
+                    try { prev.WakeSignal.Set(); } catch { }
+                }
+            }
+        }
+
+        private static void NotifyEditWatchKeyDown(int vk)
+        {
+            if (IsModifierVk(vk)) return;
+            lock (EditWatchLock)
+            {
+                var st = _activeEditWatch;
+                if (st == null || st.Cancelled) return;
+                st.KeystrokeCount++;
+                st.LastKeystrokeUtc = DateTime.UtcNow;
+                st.LastKeyWasDelete = (vk == NativeMethods.VK_BACK || vk == NativeMethods.VK_DELETE);
+                if (vk == NativeMethods.VK_RETURN)
+                {
+                    bool modHeld = IsKeyDown(NativeMethods.VK_SHIFT) || IsKeyDown(NativeMethods.VK_CONTROL) || IsKeyDown(NativeMethods.VK_MENU);
+                    if (!modHeld)
+                    {
+                        st.EnterPressed = true;
+                    }
+                }
+                try { st.WakeSignal.Set(); } catch { }
+            }
+        }
+
+        private static void NotifyEditWatchMouseClick()
+        {
+            lock (EditWatchLock)
+            {
+                var st = _activeEditWatch;
+                if (st == null || st.Cancelled) return;
+                st.MouseClicked = true;
+                try { st.WakeSignal.Set(); } catch { }
+            }
+        }
+
+        private static bool keystrokesPending(EditWatchState st, int lastSnapKeystrokes)
+        {
+            lock (EditWatchLock)
+            {
+                return st.KeystrokeCount > lastSnapKeystrokes;
+            }
+        }
+
+        private static void EmitEditObserved(EditWatchState st, string finalText, string endReason)
+        {
+            if (string.IsNullOrEmpty(finalText)) return;
+            if (string.Equals(finalText, st.InitialText, StringComparison.Ordinal)) return;
+
+            Emit(new Dictionary<string, object>
+            {
+                { "event", "edit-observed" },
+                { "pasteId", st.PasteId },
+                { "pastedText", st.PastedText },
+                { "initialText", st.InitialText ?? "" },
+                { "finalText", finalText },
+                { "processName", st.LastProcessName ?? st.TargetProcessName ?? "" },
+                { "title", st.LastTitle ?? "" },
+                { "endReason", endReason },
+                { "keystrokes", st.KeystrokeCount }
+            });
+        }
+
+        private static void RunEditWatchLoop(EditWatchState st)
+        {
+            try
+            {
+                // Step 1: Wait briefly for Ctrl+V to settle in target app, then capture initial post-paste snapshot
+                if (st.WakeSignal.WaitOne(180))
+                {
+                    if (st.Cancelled) return;
+                }
+
+                string trimmedPaste = st.PastedText.Trim();
+                for (int attempt = 0; attempt < 2; attempt++)
+                {
+                    if (st.Cancelled) return;
+                    var snap = ReadFocusedText();
+                    string reason = snap.ContainsKey("reason") ? Convert.ToString(snap["reason"]) : "";
+                    if (string.Equals(reason, "password", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return;
+                    }
+                    if (snap.ContainsKey("processName")) st.LastProcessName = Convert.ToString(snap["processName"]) ?? st.LastProcessName;
+                    if (snap.ContainsKey("title")) st.LastTitle = Convert.ToString(snap["title"]) ?? st.LastTitle;
+
+                    bool ok = snap.ContainsKey("ok") && Convert.ToBoolean(snap["ok"]);
+                    string txt = ok && snap.ContainsKey("text") ? (Convert.ToString(snap["text"]) ?? "") : null;
+                    if (txt != null)
+                    {
+                        st.InitialText = txt;
+                        if (txt.IndexOf(trimmedPaste, StringComparison.Ordinal) >= 0 || attempt == 1)
+                        {
+                            break;
+                        }
+                    }
+                    if (attempt == 0)
+                    {
+                        if (st.WakeSignal.WaitOne(220) && st.Cancelled) return;
+                    }
+                }
+
+                DateTime startedUtc = DateTime.UtcNow;
+                const int maxWatchMs = 30000;
+                const int idleSettleTypingMs = 3500;
+                const int idleSettleDeleteMs = 6500;
+                const int rollingSnapIntervalMs = 100;
+                int lastSnapKeystrokes = 0;
+
+                while (true)
+                {
+                    st.WakeSignal.WaitOne(keystrokesPending(st, lastSnapKeystrokes) ? 45 : 120);
+                    DateTime now = DateTime.UtcNow;
+
+                    bool cancelled;
+                    bool flushOnCancel;
+                    string cancelReason;
+                    bool enterPressed;
+                    bool mouseClicked;
+                    bool lastKeyWasDelete;
+                    int keystrokes;
+                    DateTime lastKeyUtc;
+
+                    lock (EditWatchLock)
+                    {
+                        cancelled = st.Cancelled;
+                        flushOnCancel = st.FlushOnCancel;
+                        cancelReason = st.CancelReason;
+                        enterPressed = st.EnterPressed;
+                        mouseClicked = st.MouseClicked;
+                        lastKeyWasDelete = st.LastKeyWasDelete;
+                        keystrokes = st.KeystrokeCount;
+                        lastKeyUtc = st.LastKeystrokeUtc;
+                        st.MouseClicked = false;
+                    }
+
+                    if (cancelled)
+                    {
+                        if (flushOnCancel && keystrokes > 0 && !string.IsNullOrEmpty(st.LastEditedText))
+                        {
+                            EmitEditObserved(st, st.LastEditedText, cancelReason);
+                        }
+                        return;
+                    }
+
+                    // 1. Enter pressed (e.g. submitting a chat message after fixing a word)
+                    if (enterPressed)
+                    {
+                        if (keystrokes > 0)
+                        {
+                            string best = st.LastEditedText;
+                            var live = ReadFocusedText();
+                            bool liveOk = live.ContainsKey("ok") && Convert.ToBoolean(live["ok"]);
+                            string liveText = liveOk && live.ContainsKey("text") ? (Convert.ToString(live["text"]) ?? "") : "";
+                            if (!string.IsNullOrEmpty(liveText) && !string.Equals(liveText, st.InitialText, StringComparison.Ordinal))
+                            {
+                                best = liveText;
+                            }
+                            if (!string.IsNullOrEmpty(best))
+                            {
+                                EmitEditObserved(st, best, "enter");
+                            }
+                        }
+                        return;
+                    }
+
+                    // 2. Foreground window changed
+                    IntPtr curHwnd = NativeMethods.GetForegroundWindow();
+                    if (st.TargetHwnd != IntPtr.Zero && curHwnd != IntPtr.Zero && curHwnd != st.TargetHwnd)
+                    {
+                        if (keystrokes > 0 && !string.IsNullOrEmpty(st.LastEditedText))
+                        {
+                            EmitEditObserved(st, st.LastEditedText, "focus-change");
+                        }
+                        return;
+                    }
+
+                    // 3. Mouse click: check if textbox was cleared (clicked Send) or window lost focus
+                    if (mouseClicked)
+                    {
+                        Thread.Sleep(140);
+                        curHwnd = NativeMethods.GetForegroundWindow();
+                        if (st.TargetHwnd != IntPtr.Zero && curHwnd != IntPtr.Zero && curHwnd != st.TargetHwnd)
+                        {
+                            if (keystrokes > 0 && !string.IsNullOrEmpty(st.LastEditedText))
+                            {
+                                EmitEditObserved(st, st.LastEditedText, "click-focus");
+                            }
+                            return;
+                        }
+                        if (keystrokes > 0)
+                        {
+                            var afterClick = ReadFocusedText();
+                            string reason = afterClick.ContainsKey("reason") ? Convert.ToString(afterClick["reason"]) : "";
+                            if (string.Equals(reason, "password", StringComparison.OrdinalIgnoreCase)) return;
+                            bool ok = afterClick.ContainsKey("ok") && Convert.ToBoolean(afterClick["ok"]);
+                            string txt = ok && afterClick.ContainsKey("text") ? (Convert.ToString(afterClick["text"]) ?? "") : "";
+                            if (string.IsNullOrWhiteSpace(txt) && !string.IsNullOrEmpty(st.LastEditedText))
+                            {
+                                EmitEditObserved(st, st.LastEditedText, "click-submit");
+                                return;
+                            }
+                            if (!string.IsNullOrEmpty(txt) && !string.Equals(txt, st.InitialText, StringComparison.Ordinal))
+                            {
+                                st.LastEditedText = txt;
+                            }
+                        }
+                    }
+
+                    // 4. Rolling snapshot every ~100ms while typing so fast typing + Enter never misses the final characters
+                    if (keystrokes > lastSnapKeystrokes && (st.LastSnapshotUtc == DateTime.MinValue || (now - st.LastSnapshotUtc).TotalMilliseconds >= rollingSnapIntervalMs))
+                    {
+                        var snap = ReadFocusedText();
+                        string reason = snap.ContainsKey("reason") ? Convert.ToString(snap["reason"]) : "";
+                        if (string.Equals(reason, "password", StringComparison.OrdinalIgnoreCase)) return;
+                        bool ok = snap.ContainsKey("ok") && Convert.ToBoolean(snap["ok"]);
+                        string txt = ok && snap.ContainsKey("text") ? (Convert.ToString(snap["text"]) ?? "") : "";
+                        lastSnapKeystrokes = keystrokes;
+                        st.LastSnapshotUtc = now;
+                        if (!string.IsNullOrEmpty(txt))
+                        {
+                            if (st.InitialText == null)
+                            {
+                                st.InitialText = txt;
+                            }
+                            else if (!string.Equals(txt, st.InitialText, StringComparison.Ordinal))
+                            {
+                                st.LastEditedText = txt;
+                            }
+                        }
+                    }
+
+                    // 5. Idle settle: 3.5s after typing normal letters, 6.5s after Backspace/Delete.
+                    // Never settle early if user only truncated the end (mid-backspace before retyping).
+                    int requiredIdleMs = lastKeyWasDelete ? idleSettleDeleteMs : idleSettleTypingMs;
+                    if (keystrokes > 0 && lastKeyUtc != DateTime.MinValue && (now - lastKeyUtc).TotalMilliseconds >= requiredIdleMs)
+                    {
+                        var finalSnap = ReadFocusedText();
+                        string reason = finalSnap.ContainsKey("reason") ? Convert.ToString(finalSnap["reason"]) : "";
+                        if (string.Equals(reason, "password", StringComparison.OrdinalIgnoreCase)) return;
+                        bool ok = finalSnap.ContainsKey("ok") && Convert.ToBoolean(finalSnap["ok"]);
+                        string finalTxt = ok && finalSnap.ContainsKey("text") ? (Convert.ToString(finalSnap["text"]) ?? "") : "";
+                        if (!string.IsNullOrEmpty(finalTxt) && !string.Equals(finalTxt, st.InitialText, StringComparison.Ordinal))
+                        {
+                            bool looksLikeIncompleteTrailingDelete =
+                                !string.IsNullOrEmpty(st.InitialText) &&
+                                finalTxt.Length < st.InitialText.Length &&
+                                st.InitialText.StartsWith(finalTxt.TrimEnd(), StringComparison.Ordinal);
+
+                            if (!looksLikeIncompleteTrailingDelete)
+                            {
+                                EmitEditObserved(st, finalTxt, "idle");
+                                return;
+                            }
+                        }
+                        if (!string.IsNullOrEmpty(st.LastEditedText) && string.IsNullOrWhiteSpace(finalTxt))
+                        {
+                            EmitEditObserved(st, st.LastEditedText, "idle-cleared");
+                            return;
+                        }
+                    }
+
+                    // 6. Hard timeout (30s)
+                    if ((now - startedUtc).TotalMilliseconds >= maxWatchMs)
+                    {
+                        if (keystrokes > 0 && !string.IsNullOrEmpty(st.LastEditedText))
+                        {
+                            EmitEditObserved(st, st.LastEditedText, "timeout");
+                        }
+                        return;
+                    }
+                }
+            }
+            catch { }
+            finally
+            {
+                lock (EditWatchLock)
+                {
+                    if (_activeEditWatch == st)
+                    {
+                        _activeEditWatch = null;
+                        _editWatchActive = false;
+                    }
+                }
+                try { st.WakeSignal.Dispose(); } catch { }
             }
         }
 
@@ -901,6 +1432,18 @@ namespace SotoHelper
             throw new InvalidOperationException("Failed to acquire Windows clipboard");
         }
 
+        private static void SendWinMenuMaskKey()
+        {
+            // Inject unassigned VK 0xE8 (same as AutoHotkey's #MenuMaskKey) so Windows
+            // does not open the Start Menu when Win is released after Ctrl+Win / Ctrl+Win+Space.
+            var inputs = new NativeMethods.INPUT[]
+            {
+                MakeKeyInput(NativeMethods.VK_MENU_MASK, false),
+                MakeKeyInput(NativeMethods.VK_MENU_MASK, true),
+            };
+            NativeMethods.SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<NativeMethods.INPUT>());
+        }
+
         private static bool ReleaseAnyHeldModifiers()
         {
             ushort[] mods =
@@ -911,12 +1454,19 @@ namespace SotoHelper
                 NativeMethods.VK_LSHIFT, NativeMethods.VK_RSHIFT, NativeMethods.VK_SHIFT
             };
             var inputs = new List<NativeMethods.INPUT>();
+            bool releasingWin = false;
             foreach (var vk in mods)
             {
                 if ((NativeMethods.GetAsyncKeyState(vk) & 0x8000) != 0)
                 {
+                    if (vk == NativeMethods.VK_LWIN || vk == NativeMethods.VK_RWIN) releasingWin = true;
                     inputs.Add(MakeKeyInput(vk, true));
                 }
+            }
+            if (releasingWin)
+            {
+                inputs.Insert(0, MakeKeyInput(NativeMethods.VK_MENU_MASK, true));
+                inputs.Insert(0, MakeKeyInput(NativeMethods.VK_MENU_MASK, false));
             }
             if (inputs.Count > 0)
             {
@@ -1408,6 +1958,8 @@ namespace SotoHelper
         public const int WM_KEYUP = 0x0101;
         public const int WM_SYSKEYDOWN = 0x0104;
         public const int WM_SYSKEYUP = 0x0105;
+        public const int WM_LBUTTONDOWN = 0x0201;
+        public const int WM_RBUTTONDOWN = 0x0204;
         public const int WM_MBUTTONDOWN = 0x0207;
         public const int WM_MBUTTONUP = 0x0208;
         public const int WM_XBUTTONDOWN = 0x020B;
@@ -1418,6 +1970,8 @@ namespace SotoHelper
         public const int VK_MBUTTON = 0x04;
         public const int VK_XBUTTON1 = 0x05;
         public const int VK_XBUTTON2 = 0x06;
+        public const int VK_BACK = 0x08;
+        public const int VK_RETURN = 0x0D;
         public const int VK_SHIFT = 0x10;
         public const int VK_CONTROL = 0x11;
         public const int VK_MENU = 0x12;
@@ -1425,6 +1979,7 @@ namespace SotoHelper
         public const int VK_ESCAPE = 0x1B;
         public const int VK_SPACE = 0x20;
         public const int VK_INSERT = 0x2D;
+        public const int VK_DELETE = 0x2E;
         public const int VK_LWIN = 0x5B;
         public const int VK_RWIN = 0x5C;
         public const int VK_LSHIFT = 0xA0;
@@ -1434,6 +1989,7 @@ namespace SotoHelper
         public const int VK_LMENU = 0xA4;
         public const int VK_RMENU = 0xA5;
         public const ushort VK_MEDIA_PLAY_PAUSE = 0xB3;
+        public const ushort VK_MENU_MASK = 0xE8;
 
         public const uint INPUT_KEYBOARD = 1;
         public const uint KEYEVENTF_EXTENDEDKEY = 0x0001;

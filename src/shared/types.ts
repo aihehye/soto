@@ -315,6 +315,13 @@ export interface OmarchyEnvironment {
   generatedConfSnippet: string;
 }
 
+export interface HudLearnedNotice {
+  id: string;
+  kind: 'auto-added' | 'suggested';
+  terms: string[];
+  durationMs: number;
+}
+
 export interface HudPayload {
   state: HudVisualState;
   dockPosition: DockPosition;
@@ -324,6 +331,7 @@ export interface HudPayload {
   micProfile?: MicProfile;
   toastMessage?: string;
   toastKind?: 'info' | 'warning' | 'error';
+  learnedNotice?: HudLearnedNotice;
   audioLevels?: number[]; // 10 normalized values 0..1
   recordingStartedAt?: number;
   palette?: OmarchyPalette | null;

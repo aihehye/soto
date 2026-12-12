@@ -606,6 +606,26 @@ export function registerIpcHandlers(ctx: AppRuntimeContext): void {
           await applySettingsSideEffects(prev, next);
         }
         break;
+      case 'undo-learned':
+        if (typeof action.value === 'string') {
+          ctx.stateMachine.undoAutoLearned(action.value);
+        }
+        break;
+      case 'accept-suggested':
+        if (typeof action.value === 'string') {
+          ctx.stateMachine.acceptSuggestedNotice(action.value);
+        }
+        break;
+      case 'dismiss-notice':
+        ctx.stateMachine.dismissLearnedNotice(
+          typeof action.value === 'string' ? action.value : undefined
+        );
+        break;
+      case 'pause-notice':
+        if (typeof action.value === 'boolean') {
+          ctx.stateMachine.setNoticeHoverPaused(action.value);
+        }
+        break;
     }
   });
 

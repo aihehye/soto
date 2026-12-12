@@ -102,6 +102,7 @@ export const DictionaryPage: React.FC<{ supportsHints: boolean }> = ({ supportsH
     void loadEntries();
     void loadSuggestions();
     const unsub = window.sotoHub?.onSuggestionsUpdated(() => {
+      void loadEntries();
       void loadSuggestions();
     });
     return () => unsub?.();

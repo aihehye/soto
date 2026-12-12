@@ -14,7 +14,7 @@ export function computeHudBounds(
   dockPosition: DockPosition
 ): Electron.Rectangle {
   if (dockPosition === 'left') {
-    const width = 140;
+    const width = 400;
     const height = 220;
     return {
       x: workArea.x + 6,
@@ -24,7 +24,7 @@ export function computeHudBounds(
     };
   }
   if (dockPosition === 'right') {
-    const width = 140;
+    const width = 400;
     const height = 220;
     return {
       x: workArea.x + workArea.width - width - 6,
@@ -33,8 +33,8 @@ export function computeHudBounds(
       height,
     };
   }
-  const width = 360;
-  const height = 108;
+  const width = 480;
+  const height = 124;
   return {
     x: Math.round(workArea.x + (workArea.width - width) / 2),
     y: Math.round(workArea.y + workArea.height - height - 2),

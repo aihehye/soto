@@ -14,6 +14,17 @@ export interface FocusedTextResult {
   reason?: string;
 }
 
+export interface NativeEditObservedEvent {
+  pasteId: string;
+  pastedText: string;
+  initialText: string;
+  finalText: string;
+  processName: string;
+  title: string;
+  endReason: string;
+  keystrokes: number;
+}
+
 export interface PlatformPasteOptions {
   text: string;
   restoreClipboard: boolean;
@@ -32,6 +43,7 @@ export type PlatformEventHandlers = {
   onCopyLastPressed: () => void;
   onFixInputPressed?: () => void;
   onShortcutCaptured: (shortcut: string) => void;
+  onEditObserved?: (event: NativeEditObservedEvent) => void;
   // Extra direct IPC commands (primarily Linux Unix socket CLI)
   onDirectPttStart?: () => void;
   onDirectPttStop?: () => void;
@@ -58,6 +70,8 @@ export interface PlatformBridge {
   stopShortcutCapture(): Promise<void>;
   getForegroundApp(): Promise<ForegroundAppInfo>;
   readFocusedText?(): Promise<FocusedTextResult>;
+  startEditWatch?(options: { pasteId: string; pastedText: string; targetProcessName?: string }): Promise<void>;
+  stopEditWatch?(flush?: boolean, reason?: string): Promise<void>;
   selectAllAndCopy?(): Promise<SelectAllCopyResult>;
   pasteText(options: PlatformPasteOptions): Promise<{ ok: boolean; error?: string }>;
   copyText(text: string): Promise<{ ok: boolean; error?: string }>;
