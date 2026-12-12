@@ -35,8 +35,8 @@ npm install
 npm run generate:assets
 npm run build
 
-echo "[4/6] Downloading Linux Vulkan runtime + Rumble-2-Flash Q8_0 GGUF..."
-node scripts/download-model.mjs
+echo "[4/6] Downloading Linux GPU runtimes (CUDA on NVIDIA / Vulkan on AMD+Intel) & models..."
+node scripts/download-model.mjs --with-crispasr
 
 echo "[5/6] Installing launcher, desktop entry, and systemd user service..."
 APP_DIR="/opt/wisper-flow"

@@ -1,4 +1,6 @@
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { execFile, spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -6,20 +8,125 @@ import type { GpuDeviceInfo, ModelStatus } from '../../shared/types';
 import { getCohereLanguageCode } from '../../shared/defaults';
 import type { AsrBackend, AsrStartOptions, TranscribeRequest, TranscribeResult } from './types';
 import { ARTIFACTS_META, getCohereNanoModelPath, getCrispAsrBinaryPath } from './modelManager';
-import { findFreePort, killProcessTree } from './llamaServerBackend';
+import { findFreePort, killProcessTree, pickBestGpuDevice } from './llamaServerBackend';
 import {
-  applyHighPassWav,
-  applySpeechEqWav,
-  compactInternalSilenceWav,
   DEFAULT_MAX_CHUNK_SEC,
   DEFAULT_MIN_CHUNK_SEC,
-  getSilenceRmsThreshold,
-  hasActiveSpeechWav,
-  splitWavIntoChunks,
-  trimSilenceWav,
+  encodePcm16MonoWav,
+  preprocessWavForAsr,
 } from './wavUtils';
 
 const execFileAsync = promisify(execFile);
+
+function withLinuxRuntimeLibPath(binPath: string, baseEnv: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  if (process.platform !== 'linux') return baseEnv;
+  const binDir = path.dirname(binPath);
+  const existing = baseEnv.LD_LIBRARY_PATH;
+  return {
+    ...baseEnv,
+    LD_LIBRARY_PATH: existing ? `${binDir}:${existing}` : binDir,
+  };
+}
+
+/**
+ * Lossless Cohere Transcribe 2 GPU kernel optimization flags supported by CrispASR.
+ * Keeps exact model weights (no quantization) while enabling FlashAttention, fused
+ * QKV/GLU/gate-up projections, KV view caching, and graph/step cache reuse.
+ */
+export const CRISPASR_COHERE_V2_GPU_ENV: Record<string, string> = {
+  CRISPASR_COHERE_V2_FLASH: '1',
+  CRISPASR_COHERE_V2_ENC_FLASH: '1',
+  CRISPASR_COHERE_V2_CROSS_F16: '1',
+  CRISPASR_COHERE_V2_FUSED_QKV: '1',
+  CRISPASR_COHERE_V2_FUSED_GLU: '1',
+  CRISPASR_COHERE_V2_FUSED_GATE_UP: '1',
+  CRISPASR_COHERE_V2_GRAPH_CACHE: '1',
+  CRISPASR_COHERE_V2_STEP_CACHE: '1',
+  CRISPASR_COHERE_V2_VIEW_KV: '1',
+  CRISPASR_COHERE_V2_DIRECT_CONV: '1',
+  CRISPASR_COHERE_V2_GQA_BROADCAST: '1',
+  CRISPASR_COHERE_V2_BATCH: '1',
+  CRISPASR_COHERE_V2_BATCH_BEAM: '0',
+};
+
+export function parseCrispDiagnosticsDevices(output: string): GpuDeviceInfo[] {
+  const devices: GpuDeviceInfo[] = [];
+  const seen = new Set<string>();
+
+  for (const line of output.split(/\r?\n/)) {
+    // Matches lines from `crispasr --diagnostics` such as:
+    //   [0] gpu    name=CUDA0 desc=NVIDIA GeForce RTX 4050 Laptop GPU mem=5080/6140 MiB id=0000:01:00.0
+    //   [1] gpu    name=Vulkan1 desc=NVIDIA GeForce RTX 4050 Laptop GPU mem=5152/5920 MiB id=0000:01:00.0
+    //   [2] cpu    name=CPU desc=Intel(R) Core(TM) 7 240H mem=2557/15987 MiB id=?
+    const match = line.match(/^\s*\[\d+\]\s+(\S+)\s+name=(\S+)\s+desc=(.+?)(?:\s+mem=|\s+id=|$)/i);
+    if (!match) continue;
+
+    const kind = match[1].trim().toLowerCase();
+    const id = match[2].trim();
+    const description = match[3].trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+
+    const lowerId = id.toLowerCase();
+    const lowerDesc = description.toLowerCase();
+
+    let vendor: GpuDeviceInfo['vendor'] = 'other';
+    let isDiscrete = kind === 'gpu';
+
+    if (kind === 'cpu' || lowerId.startsWith('cpu')) {
+      vendor = 'cpu';
+      isDiscrete = false;
+    } else if (
+      lowerDesc.includes('nvidia') ||
+      lowerDesc.includes('geforce') ||
+      lowerDesc.includes('rtx') ||
+      lowerDesc.includes('gtx') ||
+      lowerDesc.includes('quadro') ||
+      lowerDesc.includes('tesla')
+    ) {
+      vendor = 'nvidia';
+      isDiscrete = true;
+    } else if (lowerDesc.includes('intel')) {
+      vendor = 'intel';
+      isDiscrete = lowerDesc.includes('arc ');
+    } else if (lowerDesc.includes('amd') || lowerDesc.includes('radeon')) {
+      vendor = 'amd';
+      isDiscrete =
+        kind === 'gpu' ||
+        lowerDesc.includes('radeon rx') ||
+        lowerDesc.includes('radeon pro');
+    }
+
+    devices.push({ id, description, vendor, isDiscrete });
+  }
+
+  return devices;
+}
+
+export function resolveCrispGpuCliArgs(chosen: GpuDeviceInfo | null): {
+  cliArgs: string[];
+  useGpuEnv: boolean;
+} {
+  if (!chosen || chosen.vendor === 'cpu' || /^cpu/i.test(chosen.id)) {
+    const cpuThreads = Math.min(8, Math.max(4, Math.floor((os.cpus()?.length || 8) / 2)));
+    return {
+      cliArgs: ['-t', String(cpuThreads)],
+      useGpuEnv: false,
+    };
+  }
+
+  const m = chosen.id.match(/^(cuda|vulkan|rocm|metal)(\d+)$/i);
+  if (!m) {
+    return { cliArgs: [], useGpuEnv: true };
+  }
+
+  const backend = m[1].toLowerCase();
+  const deviceIdx = m[2];
+  return {
+    cliArgs: ['--gpu-backend', backend, '-dev', deviceIdx],
+    useGpuEnv: true,
+  };
+}
 
 export class CrispAsrBackend implements AsrBackend {
   readonly id = 'crispasr' as const;
@@ -101,8 +208,26 @@ export class CrispAsrBackend implements AsrBackend {
     return null;
   }
 
-  async listDevices(): Promise<GpuDeviceInfo[]> {
-    return [];
+  async listDevices(customBinaryPath?: string): Promise<GpuDeviceInfo[]> {
+    const binPath = await this.resolveBinaryPath(customBinaryPath);
+    if (!binPath) {
+      this.updateStatus({ availableDevices: [] });
+      return [];
+    }
+
+    try {
+      const { stdout, stderr } = await execFileAsync(binPath, ['--diagnostics'], {
+        encoding: 'utf8',
+        timeout: 10000,
+        windowsHide: true,
+        env: withLinuxRuntimeLibPath(binPath),
+      });
+      const devices = parseCrispDiagnosticsDevices(`${stdout ?? ''}\n${stderr ?? ''}`);
+      this.updateStatus({ availableDevices: devices });
+      return devices;
+    } catch {
+      return this.status.availableDevices;
+    }
   }
 
   private enqueue<T>(operation: () => Promise<T>): Promise<T> {
@@ -130,11 +255,15 @@ export class CrispAsrBackend implements AsrBackend {
       throw new Error(message);
     }
 
+    const devices = await this.listDevices(options.customBinaryPath);
+    const chosen = pickBestGpuDevice(devices, options.gpuDeviceId);
+    const { cliArgs: gpuCliArgs, useGpuEnv } = resolveCrispGpuCliArgs(chosen);
+
     this.updateStatus({
       ...presence,
       state: 'starting',
-      activeDeviceId: 'auto',
-      activeDeviceName: 'Auto (CrispASR)',
+      activeDeviceId: chosen?.id ?? 'auto',
+      activeDeviceName: chosen ? `${chosen.description} (CrispASR)` : 'Auto (CrispASR)',
       errorMessage: undefined,
     });
 
@@ -143,13 +272,19 @@ export class CrispAsrBackend implements AsrBackend {
     const args = [
       '--server', '--host', '127.0.0.1', '--port', String(port),
       '-m', modelPath, '--transcript-mode', options.verbatim ? 'verbatim' : 'clean', '-nt',
+      ...gpuCliArgs,
     ];
 
     this.isStopping = false;
     let stderrTail = '';
+    const procEnv = withLinuxRuntimeLibPath(
+      binPath,
+      useGpuEnv ? { ...process.env, ...CRISPASR_COHERE_V2_GPU_ENV } : process.env
+    );
     const proc = spawn(binPath, args, {
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
+      env: procEnv,
     });
 
     proc.stderr?.on('data', (chunk: Buffer | string) => {
@@ -182,11 +317,17 @@ export class CrispAsrBackend implements AsrBackend {
 
     try {
       await this.waitForHealth(baseUrl, () => earlyExitError);
+      await this.runWarmup(baseUrl);
       const device = stderrTail.match(/^cohere_v2: encoder [^\r\n]*, backend ([^\r\n]+)/m)?.[1].trim();
+      const friendlyName = chosen
+        ? `${chosen.description} (${device || chosen.id})`
+        : device
+          ? `${device} (CrispASR)`
+          : 'Auto (CrispASR)';
       this.updateStatus({
         state: 'ready',
-        activeDeviceId: device?.toLowerCase() ?? 'auto',
-        activeDeviceName: device ? `${device} (CrispASR)` : 'Auto (CrispASR)',
+        activeDeviceId: chosen?.id ?? device?.toLowerCase() ?? 'auto',
+        activeDeviceName: friendlyName,
         errorMessage: undefined,
       });
     } catch (err) {
@@ -222,6 +363,24 @@ export class CrispAsrBackend implements AsrBackend {
       await new Promise((r) => setTimeout(r, 250));
     }
     throw new Error('Timed out waiting for crispasr /health check');
+  }
+
+  private async runWarmup(baseUrl: string): Promise<void> {
+    // Warm up GPU kernels / graph cache during startup instead of first dictation.
+    const silentSamples = new Int16Array(Math.floor(16000 * 0.4));
+    const silentWav = encodePcm16MonoWav(silentSamples, 16000);
+    try {
+      const form = new FormData();
+      form.append('file', new Blob([new Uint8Array(silentWav)], { type: 'audio/wav' }), 'warmup.wav');
+      form.append('language', 'en');
+      await fetch(`${baseUrl}/v1/audio/transcriptions`, {
+        method: 'POST',
+        body: form,
+        signal: AbortSignal.timeout(15000),
+      });
+    } catch {
+      // Non-fatal if warmup returns a short-audio warning
+    }
   }
 
   stop(): Promise<void> {
@@ -262,19 +421,17 @@ export class CrispAsrBackend implements AsrBackend {
     }
 
     const t0 = performance.now();
-    const highPassed = applyHighPassWav(req.wavBuffer);
-    const rmsThreshold = getSilenceRmsThreshold(req.micProfile ?? 'quiet');
-    if (!hasActiveSpeechWav(highPassed, rmsThreshold)) {
+    const { hasSpeech, chunks } = preprocessWavForAsr(req.wavBuffer, {
+      micProfile: req.micProfile ?? 'quiet',
+      maxChunkSec: DEFAULT_MAX_CHUNK_SEC,
+      minChunkSec: DEFAULT_MIN_CHUNK_SEC,
+    });
+    if (!hasSpeech || chunks.length === 0) {
       return {
         rawText: '',
         asrLatencyMs: Math.round(performance.now() - t0),
       };
     }
-
-    const trimmed = trimSilenceWav(highPassed, 80, 110, rmsThreshold);
-    const compacted = compactInternalSilenceWav(trimmed, { rmsThreshold });
-    const preprocessed = applySpeechEqWav(compacted, { includeHighPass: false });
-    const chunks = splitWavIntoChunks(preprocessed, DEFAULT_MAX_CHUNK_SEC, DEFAULT_MIN_CHUNK_SEC);
 
     const language = getCohereLanguageCode(req.language);
     const texts: string[] = [];

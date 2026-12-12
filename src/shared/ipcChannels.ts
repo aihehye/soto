@@ -36,6 +36,7 @@ export const IPC = {
   MODEL_STATUS: 'model:status',
   HEX_CLEANUP_STATUS: 'hex-cleanup:status',
   HEX_CLEANUP_DOWNLOAD: 'hex-cleanup:download',
+  QWEN_CORRECTOR_STATUS: 'qwen-corrector:status',
   MODEL_DOWNLOAD: 'model:download',
   MODEL_RESTART: 'model:restart',
   MODEL_TEST_SMOKE: 'model:test-smoke',
@@ -56,6 +57,9 @@ export const IPC = {
   HUD_GET_STATE: 'hud:get-state',
   HUD_ACTION: 'hud:action', // click-toggle, cancel, stop, open-hub, open-shortcuts, paste-last, set-dock, toggle-hide, set-mic, set-mic-profile, set-language
   HUD_AUDIO_SUBMIT: 'hud:audio-submit', // Float32Array/ArrayBuffer PCM + durationMs + error
+  HUD_AUDIO_PREFLIGHT: 'hud:audio-preflight', // Speculative end-of-speech full-utterance pre-flight
+  HUD_AUDIO_PREFLIGHT_INVALIDATE: 'hud:audio-preflight-invalidate', // Cancel in-flight pre-flight if user resumes speaking
+  HUD_CORPUS_CLIP: 'hud:corpus-clip', // Async Opus corpus clip delivered after WAV submit
   HUD_MOUSE_ENTER: 'hud:mouse-enter',
   HUD_MOUSE_LEAVE: 'hud:mouse-leave',
   HUD_CONTEXT_MENU: 'hud:context-menu',
@@ -67,6 +71,7 @@ export const IPC = {
   EVENT_SHORTCUT_CAPTURED: 'event:shortcut-captured',
   EVENT_MODEL_STATUS: 'event:model-status',
   EVENT_HEX_CLEANUP_STATUS: 'event:hex-cleanup-status',
+  EVENT_QWEN_CORRECTOR_STATUS: 'event:qwen-corrector-status',
   EVENT_SETTINGS_CHANGED: 'event:settings-changed',
   EVENT_HISTORY_ADDED: 'event:history-added',
   EVENT_OMARCHY_PALETTE: 'event:omarchy-palette',

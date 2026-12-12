@@ -42,11 +42,26 @@ export interface HudAudioSubmitPayload {
   sessionId: string;
   wavBuffer: Uint8Array;
   opusBuffer?: Uint8Array;
+  reusePreflightSeq?: number;
   durationMs: number;
   speechDurationMs: number;
   peakLevel: number;
   deviceLabel?: string;
   error?: string;
+}
+
+export interface HudAudioPreflightPayload {
+  sessionId: string;
+  preflightSeq: number;
+  wavBuffer: Uint8Array;
+  durationMs: number;
+  speechDurationMs: number;
+  peakLevel: number;
+}
+
+export interface HudCorpusClipPayload {
+  sessionId: string;
+  opusBuffer: Uint8Array;
 }
 
 export type SettingsPatch = Partial<AppSettings>;

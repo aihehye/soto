@@ -1,4 +1,7 @@
+import os from 'node:os';
 import type { MicProfile } from '../../shared/types';
+
+const IS_LITTLE_ENDIAN = os.endianness() === 'LE';
 
 export interface DecodedWav {
   sampleRate: number;
@@ -342,8 +345,12 @@ export function encodePcm16MonoWav(
   buf.writeUInt32LE(dataSize, 40);
 
   if (samples instanceof Int16Array) {
-    for (let i = 0; i < numSamples; i++) {
-      buf.writeInt16LE(samples[i], 44 + i * 2);
+    if (IS_LITTLE_ENDIAN && numSamples > 0) {
+      Buffer.from(samples.buffer, samples.byteOffset, dataSize).copy(buf, 44);
+    } else {
+      for (let i = 0; i < numSamples; i++) {
+        buf.writeInt16LE(samples[i], 44 + i * 2);
+      }
     }
   } else {
     for (let i = 0; i < numSamples; i++) {
@@ -411,8 +418,15 @@ export function decodeMonoWavSamples(wavBuf: Buffer): DecodedWav {
     const samples = new Int16Array(numFrames);
 
     if (numChannels === 1) {
-      for (let i = 0; i < numFrames; i++) {
-        samples[i] = wavBuf.readInt16LE(dataOffset + i * 2);
+      if (IS_LITTLE_ENDIAN && numFrames > 0) {
+        const byteLen = numFrames * 2;
+        Buffer.from(samples.buffer, samples.byteOffset, byteLen).set(
+          wavBuf.subarray(dataOffset, dataOffset + byteLen)
+        );
+      } else {
+        for (let i = 0; i < numFrames; i++) {
+          samples[i] = wavBuf.readInt16LE(dataOffset + i * 2);
+        }
       }
     } else {
       for (let i = 0; i < numFrames; i++) {
@@ -762,4 +776,251 @@ export function splitWavIntoChunks(
   const head = encodePcm16MonoWav(samples.subarray(0, splitIdx), sampleRate);
   const tail = encodePcm16MonoWav(samples.subarray(tailStart), sampleRate);
   return [head, ...splitWavIntoChunks(tail, maxChunkSec, minChunkSec, overlapMs)];
+}
+
+function analyzeAlreadyHighPassedFrames(
+  samples: Int16Array,
+  sampleRate: number,
+  baseThreshold: number
+): { effectiveThreshold: number; activeFlags: boolean[] } {
+  const numSamples = samples.length;
+  if (numSamples === 0 || sampleRate <= 0) {
+    return { effectiveThreshold: baseThreshold, activeFlags: [] };
+  }
+
+  const frameLen = Math.max(1, Math.floor(sampleRate * 0.02)); // 20 ms frames
+  const numFrames = Math.ceil(numSamples / frameLen);
+  const frameRms = new Array<number>(numFrames);
+  const floorCandidates: number[] = [];
+  const minFloorFrameLen = numSamples >= frameLen ? Math.max(1, Math.floor(frameLen / 2)) : 1;
+
+  for (let frameIdx = 0; frameIdx < numFrames; frameIdx++) {
+    const start = frameIdx * frameLen;
+    const end = Math.min(numSamples, start + frameLen);
+    const len = end - start;
+    let sumSq = 0;
+    for (let i = start; i < end; i++) {
+      const s = samples[i];
+      sumSq += s * s;
+    }
+    const rms = Math.sqrt(sumSq / Math.max(1, len));
+    frameRms[frameIdx] = rms;
+    if (len >= minFloorFrameLen) {
+      floorCandidates.push(rms);
+    }
+  }
+
+  const sortedFloor = (floorCandidates.length > 0 ? floorCandidates : frameRms).slice().sort((a, b) => a - b);
+  const p15Idx = Math.min(sortedFloor.length - 1, Math.floor((sortedFloor.length - 1) * 0.15));
+  const noiseFloor = sortedFloor[p15Idx] ?? 0;
+  const effectiveThreshold = Math.max(
+    baseThreshold,
+    Math.min(ADAPTIVE_RMS_THRESHOLD_CAP, Math.round(noiseFloor * ADAPTIVE_NOISE_FLOOR_MULTIPLIER))
+  );
+
+  const activeFlags = new Array<boolean>(numFrames);
+  for (let i = 0; i < numFrames; i++) {
+    activeFlags[i] = frameRms[i] >= effectiveThreshold;
+  }
+
+  return { effectiveThreshold, activeFlags };
+}
+
+function splitSamplesIntoChunks(
+  samples: Int16Array,
+  sampleRate: number,
+  maxChunkSec: number,
+  minChunkSec: number,
+  overlapMs: number
+): Buffer[] {
+  if (samples.length === 0 || sampleRate <= 0) {
+    return [encodePcm16MonoWav(samples, sampleRate || DEFAULT_SAMPLE_RATE)];
+  }
+  const maxSamples = Math.floor(maxChunkSec * sampleRate);
+  if (samples.length <= maxSamples) {
+    return [encodePcm16MonoWav(samples, sampleRate)];
+  }
+
+  const minSamples = Math.max(1, Math.min(maxSamples - 1, Math.floor(minChunkSec * sampleRate)));
+  const searchEnd = Math.min(samples.length, maxSamples);
+  const windowSamples = Math.max(1, Math.min(Math.floor(0.15 * sampleRate), searchEnd - minSamples));
+
+  let splitIdx = searchEnd;
+  if (searchEnd - minSamples > windowSamples) {
+    let windowSumSq = 0;
+    for (let i = minSamples; i < minSamples + windowSamples; i++) {
+      const s = samples[i];
+      windowSumSq += s * s;
+    }
+    let bestSumSq = windowSumSq;
+    let bestStart = minSamples;
+    const lastWindowStart = searchEnd - windowSamples;
+    for (let start = minSamples + 1; start <= lastWindowStart; start++) {
+      const leaving = samples[start - 1];
+      const entering = samples[start + windowSamples - 1];
+      windowSumSq += entering * entering - leaving * leaving;
+      if (windowSumSq < bestSumSq) {
+        bestSumSq = windowSumSq;
+        bestStart = start;
+      }
+    }
+    splitIdx = bestStart + Math.floor(windowSamples / 2);
+  }
+
+  if (splitIdx <= 0 || splitIdx >= samples.length) {
+    splitIdx = Math.min(maxSamples, samples.length - 1);
+  }
+
+  const overlapSamples = Math.max(0, Math.floor((sampleRate * overlapMs) / 1000));
+  const tailStart = splitIdx > overlapSamples ? splitIdx - overlapSamples : splitIdx;
+
+  return [
+    encodePcm16MonoWav(samples.subarray(0, splitIdx), sampleRate),
+    ...splitSamplesIntoChunks(samples.subarray(tailStart), sampleRate, maxChunkSec, minChunkSec, overlapMs),
+  ];
+}
+
+export interface PreprocessWavForAsrOptions {
+  micProfile?: MicProfile;
+  keepHeadMs?: number;
+  keepTailMs?: number;
+  minPauseMs?: number;
+  targetPauseMs?: number;
+  fadeMs?: number;
+  maxChunkSec?: number;
+  minChunkSec?: number;
+  overlapMs?: number;
+}
+
+/**
+ * Single-pass in-memory ASR audio preprocessing pipeline:
+ * 1 decode -> 90 Hz HPF -> adaptive speech activity check -> head/tail trim ->
+ * internal silence compaction -> Tilt EQ -> chunk split -> 1 WAV encode per chunk.
+ * Replaces 6 separate WAV decode/encode + 4 redundant HPF passes with zero quality loss.
+ */
+export function preprocessWavForAsr(
+  wavBuf: Buffer,
+  options: PreprocessWavForAsrOptions = {}
+): { hasSpeech: boolean; chunks: Buffer[] } {
+  const { sampleRate, samples: rawSamples } = decodeMonoWavSamples(wavBuf);
+  if (rawSamples.length === 0 || sampleRate <= 0) {
+    return { hasSpeech: false, chunks: [] };
+  }
+
+  const rmsThreshold = getSilenceRmsThreshold(options.micProfile ?? 'quiet');
+  const hpSamples = applyHighPassFilter(rawSamples, sampleRate, HIGH_PASS_CUTOFF_HZ);
+  const { activeFlags } = analyzeAlreadyHighPassedFrames(hpSamples, sampleRate, rmsThreshold);
+  const numFrames = activeFlags.length;
+  const minActiveFrames = Math.ceil(MIN_ACTIVE_SPEECH_MS / 20);
+
+  let activeCount = 0;
+  let firstActiveFrame = -1;
+  let lastActiveFrame = -1;
+  for (let i = 0; i < numFrames; i++) {
+    if (activeFlags[i]) {
+      activeCount++;
+      if (firstActiveFrame === -1) firstActiveFrame = i;
+      lastActiveFrame = i;
+    }
+  }
+  if (activeCount < minActiveFrames || firstActiveFrame === -1) {
+    return { hasSpeech: false, chunks: [] };
+  }
+
+  const frameLen = Math.max(1, Math.floor(sampleRate * 0.02));
+  const keepHeadMs = options.keepHeadMs ?? 80;
+  const keepTailMs = options.keepTailMs ?? 110;
+  const firstActiveSample = firstActiveFrame * frameLen;
+  const lastActiveSample = Math.min(hpSamples.length - 1, (lastActiveFrame + 1) * frameLen - 1);
+  const padBefore = Math.floor((sampleRate * keepHeadMs) / 1000);
+  const padAfter = Math.floor((sampleRate * keepTailMs) / 1000);
+  const trimStart = Math.max(0, firstActiveSample - padBefore);
+  const trimEnd = Math.min(hpSamples.length, lastActiveSample + 1 + padAfter);
+
+  const minPauseMs = Math.max(0, options.minPauseMs ?? 800);
+  const targetPauseMs = Math.max(0, Math.min(minPauseMs, options.targetPauseMs ?? 350));
+  const fadeMs = Math.max(0, options.fadeMs ?? 10);
+  const minPauseSamples = Math.floor((sampleRate * minPauseMs) / 1000);
+  const targetSamples = Math.round((sampleRate * targetPauseMs) / 1000);
+  const requestedFadeSamples = Math.floor((sampleRate * fadeMs) / 1000);
+
+  let workingSamples: Int16Array = hpSamples.subarray(trimStart, trimEnd);
+  if (workingSamples.length > minPauseSamples) {
+    const segments: Array<{ start: number; end: number; fadeOut: number; fadeIn: number }> = [];
+    let cursorSample = trimStart;
+    let compactedAny = false;
+    let f = firstActiveFrame;
+
+    while (f <= lastActiveFrame) {
+      if (activeFlags[f]) {
+        f++;
+        continue;
+      }
+      const runStartFrame = f;
+      while (f <= lastActiveFrame && !activeFlags[f]) {
+        f++;
+      }
+      const runEndFrame = f;
+      const runStartSample = Math.max(trimStart, runStartFrame * frameLen);
+      const runEndSample = Math.min(trimEnd, runEndFrame * frameLen);
+      const runSamples = runEndSample - runStartSample;
+      const runDurationMs = (runSamples / sampleRate) * 1000;
+
+      if (runDurationMs > minPauseMs && runSamples > targetSamples) {
+        compactedAny = true;
+        const leadKeep = Math.floor(targetSamples / 2);
+        const tailKeep = targetSamples - leadKeep;
+        const fadeSamples = Math.min(requestedFadeSamples, leadKeep, tailKeep);
+
+        const leadEnd = runStartSample + leadKeep;
+        if (leadEnd > cursorSample) {
+          segments.push({ start: cursorSample, end: leadEnd, fadeOut: fadeSamples, fadeIn: 0 });
+        }
+        const tailStart = runEndSample - tailKeep;
+        if (tailStart < runEndSample) {
+          segments.push({ start: tailStart, end: runEndSample, fadeOut: 0, fadeIn: fadeSamples });
+        }
+        cursorSample = runEndSample;
+      }
+    }
+
+    if (compactedAny) {
+      if (cursorSample < trimEnd) {
+        segments.push({ start: cursorSample, end: trimEnd, fadeOut: 0, fadeIn: 0 });
+      }
+      let totalOut = 0;
+      for (const seg of segments) totalOut += seg.end - seg.start;
+      const out = new Int16Array(totalOut);
+      let writePos = 0;
+      for (const seg of segments) {
+        const segLen = seg.end - seg.start;
+        out.set(hpSamples.subarray(seg.start, seg.end), writePos);
+        if (seg.fadeOut > 0) {
+          const fadeStart = writePos + segLen - seg.fadeOut;
+          for (let k = 0; k < seg.fadeOut; k++) {
+            const gain = (seg.fadeOut - 1 - k) / seg.fadeOut;
+            out[fadeStart + k] = Math.round(out[fadeStart + k] * gain);
+          }
+        }
+        if (seg.fadeIn > 0) {
+          for (let k = 0; k < seg.fadeIn; k++) {
+            const gain = k / seg.fadeIn;
+            out[writePos + k] = Math.round(out[writePos + k] * gain);
+          }
+        }
+        writePos += segLen;
+      }
+      workingSamples = out;
+    }
+  }
+
+  const eqSamples = applySpeechEqSamples(workingSamples, sampleRate, { includeHighPass: false });
+  const chunks = splitSamplesIntoChunks(
+    eqSamples,
+    sampleRate,
+    options.maxChunkSec ?? DEFAULT_MAX_CHUNK_SEC,
+    options.minChunkSec ?? DEFAULT_MIN_CHUNK_SEC,
+    options.overlapMs ?? 380
+  );
+  return { hasSpeech: true, chunks };
 }

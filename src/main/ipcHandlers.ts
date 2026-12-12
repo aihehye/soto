@@ -8,6 +8,7 @@ import { IPC } from '../shared/ipcChannels';
 import type {
   AppSettings,
   HexCleanupStatus,
+  QwenCorrectorStatus,
   AudioDeviceOption,
   DictionaryEntry,
   DockPosition,
@@ -28,6 +29,7 @@ import type { PlatformBridge } from './platform/types';
 import type { SoundResolver } from './sounds/soundResolver';
 import type { DictationStateMachine } from './stateMachine';
 import type { HexCleanupRunner } from './pipeline/hexCleanupRunner';
+import type { QwenCorrectorRunner } from './pipeline/qwenCorrector';
 import type { CorpusStore } from './storage/corpusStore';
 import type { AppDatabase } from './storage/db';
 import { computeUsageStats, getTokenUsageStats } from './storage/stats';
@@ -38,7 +40,9 @@ import type {
   HistoryListQuery,
   HubPage,
   HudActionPayload,
+  HudAudioPreflightPayload,
   HudAudioSubmitPayload,
+  HudCorpusClipPayload,
   SettingsTab,
   SmokeTestResult,
 } from './ipcTypes';
@@ -55,6 +59,8 @@ export interface AppRuntimeContext {
   hexCleanupRunner: HexCleanupRunner;
   getHexCleanupStatus: () => HexCleanupStatus;
   downloadHexCleanupModel: () => Promise<HexCleanupStatus>;
+  qwenCorrectorRunner: QwenCorrectorRunner;
+  getQwenCorrectorStatus: () => QwenCorrectorStatus;
   soundResolver: SoundResolver;
   getHubWindow: () => BrowserWindow | null;
   getHudController: () => HudWindowController | null;
@@ -134,6 +140,12 @@ export function registerIpcHandlers(ctx: AppRuntimeContext): void {
       if (next.neuralCleanupEnabled) void ctx.hexCleanupRunner.startIfReady();
       else void ctx.hexCleanupRunner.stop();
     }
+    if (prev.qwenCorrectorEnabled !== next.qwenCorrectorEnabled) {
+      if (next.qwenCorrectorEnabled) void ctx.qwenCorrectorRunner.startIfReady(next.gpuDeviceId);
+      else void ctx.qwenCorrectorRunner.stop();
+    } else if (prev.gpuDeviceId !== next.gpuDeviceId && next.qwenCorrectorEnabled) {
+      void ctx.qwenCorrectorRunner.restart(next.gpuDeviceId);
+    }
     if (prev.launchAtLogin !== next.launchAtLogin) {
       try {
         app.setLoginItemSettings({
@@ -199,21 +211,36 @@ export function registerIpcHandlers(ctx: AppRuntimeContext): void {
   });
 
   // ---- Dictionary ----
+  const warmQwenVocabulary = (): void => {
+    if (!ctx.db.getSettings().qwenCorrectorEnabled) return;
+    const vocab = ctx.db
+      .listDictionary()
+      .filter((entry) => entry.enabled)
+      .map((entry) => entry.replacement?.trim() || entry.phrase.trim())
+      .filter(Boolean);
+    void ctx.qwenCorrectorRunner.warmVocabulary(vocab);
+  };
   ipcMain.handle(IPC.DICTIONARY_LIST, () => ctx.db.listDictionary());
   ipcMain.handle(
     IPC.DICTIONARY_UPSERT,
-    (_event, entry: Partial<DictionaryEntry> & { phrase: string }) =>
-      ctx.db.upsertDictionary(entry)
+    (_event, entry: Partial<DictionaryEntry> & { phrase: string }) => {
+      const saved = ctx.db.upsertDictionary(entry);
+      warmQwenVocabulary();
+      return saved;
+    }
   );
   ipcMain.handle(IPC.DICTIONARY_DELETE, (_event, id: string) => {
     ctx.db.deleteDictionary(id);
+    warmQwenVocabulary();
   });
   ipcMain.handle(IPC.DICTIONARY_SUGGESTIONS_LIST, () =>
     ctx.db.listDictionarySuggestions()
   );
-  ipcMain.handle(IPC.DICTIONARY_SUGGESTIONS_ACCEPT, (_event, id: string) =>
-    ctx.db.acceptDictionarySuggestion(id)
-  );
+  ipcMain.handle(IPC.DICTIONARY_SUGGESTIONS_ACCEPT, (_event, id: string) => {
+    const accepted = ctx.db.acceptDictionarySuggestion(id);
+    warmQwenVocabulary();
+    return accepted;
+  });
   ipcMain.handle(IPC.DICTIONARY_SUGGESTIONS_DISMISS, (_event, id: string) => {
     ctx.db.dismissDictionarySuggestion(id);
   });
@@ -323,6 +350,7 @@ export function registerIpcHandlers(ctx: AppRuntimeContext): void {
 
   ipcMain.handle(IPC.HEX_CLEANUP_STATUS, () => ctx.getHexCleanupStatus());
   ipcMain.handle(IPC.HEX_CLEANUP_DOWNLOAD, () => ctx.downloadHexCleanupModel());
+  ipcMain.handle(IPC.QWEN_CORRECTOR_STATUS, () => ctx.getQwenCorrectorStatus());
 
   // ---- Model & GPU ----
   ipcMain.handle(IPC.MODEL_STATUS, () => ctx.getAsr().getStatus());
@@ -569,16 +597,35 @@ export function registerIpcHandlers(ctx: AppRuntimeContext): void {
     }
   });
 
+  ipcMain.on(IPC.HUD_AUDIO_PREFLIGHT, (_event, payload: HudAudioPreflightPayload) => {
+    if (!payload?.sessionId || !payload.wavBuffer || payload.wavBuffer.byteLength === 0) return;
+    ctx.stateMachine.handleAudioPreflight({
+      sessionId: payload.sessionId,
+      preflightSeq: payload.preflightSeq,
+      wavBuffer: Buffer.from(payload.wavBuffer),
+      speechDurationMs: payload.speechDurationMs ?? 0,
+      totalDurationMs: payload.durationMs ?? 0,
+    });
+  });
+
+  ipcMain.on(IPC.HUD_AUDIO_PREFLIGHT_INVALIDATE, (_event, sessionId: string) => {
+    if (typeof sessionId === 'string' && sessionId) {
+      ctx.stateMachine.invalidateAudioPreflight(sessionId);
+    }
+  });
+
   ipcMain.handle(IPC.HUD_AUDIO_SUBMIT, async (_event, payload: HudAudioSubmitPayload) => {
     const wavBuffer = Buffer.from(payload.wavBuffer);
     const opusBuffer =
       payload.opusBuffer && payload.opusBuffer.byteLength > 0
         ? Buffer.from(payload.opusBuffer)
         : undefined;
-    const stats = wavBuffer.length >= 44 ? computeWavStats(wavBuffer) : null;
+    // Skip redundant full WAV decode when the renderer already measured duration & peak.
+    const needsStats = wavBuffer.length >= 44 && (!payload.durationMs || payload.peakLevel < 0);
+    const stats = needsStats ? computeWavStats(wavBuffer) : null;
     const isSilent =
       Boolean(payload.error) ||
-      wavBuffer.length === 0 ||
+      (wavBuffer.length === 0 && !payload.reusePreflightSeq) ||
       payload.peakLevel === 0 ||
       Boolean(stats?.isSilent);
 
@@ -586,11 +633,18 @@ export function registerIpcHandlers(ctx: AppRuntimeContext): void {
       sessionId: payload.sessionId,
       wavBuffer,
       opusBuffer,
+      reusePreflightSeq: payload.reusePreflightSeq,
       speechDurationMs: payload.speechDurationMs ?? stats?.durationMs ?? 0,
       totalDurationMs: payload.durationMs || stats?.durationMs || 0,
       isSilent,
       error: payload.error,
     });
+  });
+
+  ipcMain.handle(IPC.HUD_CORPUS_CLIP, (_event, payload: HudCorpusClipPayload) => {
+    if (payload?.sessionId && payload.opusBuffer && payload.opusBuffer.byteLength > 0) {
+      ctx.stateMachine.attachCorpusClip(payload.sessionId, Buffer.from(payload.opusBuffer));
+    }
   });
 
   ipcMain.handle(IPC.HUD_CONTEXT_MENU, () => {

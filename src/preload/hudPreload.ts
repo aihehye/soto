@@ -30,11 +30,26 @@ export interface HudAudioSubmitPayload {
   sessionId: string;
   wavBuffer: Uint8Array;
   opusBuffer?: Uint8Array;
+  reusePreflightSeq?: number;
   durationMs: number;
   speechDurationMs: number;
   peakLevel: number;
   deviceLabel?: string;
   error?: string;
+}
+
+export interface HudAudioPreflightPayload {
+  sessionId: string;
+  preflightSeq: number;
+  wavBuffer: Uint8Array;
+  durationMs: number;
+  speechDurationMs: number;
+  peakLevel: number;
+}
+
+export interface HudCorpusClipPayload {
+  sessionId: string;
+  opusBuffer: Uint8Array;
 }
 
 export interface RecordCommandPayload {
@@ -66,6 +81,12 @@ export const wisperHudApi = {
     ipcRenderer.invoke(IPC.HUD_ACTION, action),
   submitAudio: (payload: HudAudioSubmitPayload): Promise<void> =>
     ipcRenderer.invoke(IPC.HUD_AUDIO_SUBMIT, payload),
+  submitPreflight: (payload: HudAudioPreflightPayload): void =>
+    ipcRenderer.send(IPC.HUD_AUDIO_PREFLIGHT, payload),
+  invalidatePreflight: (sessionId: string): void =>
+    ipcRenderer.send(IPC.HUD_AUDIO_PREFLIGHT_INVALIDATE, sessionId),
+  submitCorpusClip: (payload: HudCorpusClipPayload): Promise<void> =>
+    ipcRenderer.invoke(IPC.HUD_CORPUS_CLIP, payload),
   mouseEnter: (): Promise<void> => ipcRenderer.invoke(IPC.HUD_MOUSE_ENTER),
   mouseLeave: (): Promise<void> => ipcRenderer.invoke(IPC.HUD_MOUSE_LEAVE),
   openContextMenu: (): Promise<void> => ipcRenderer.invoke(IPC.HUD_CONTEXT_MENU),

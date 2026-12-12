@@ -140,6 +140,17 @@ export const HudApp: React.FC = () => {
               onLevels: (bars) => {
                 if (mounted) setLiveBars(bars);
               },
+              onPreflightReady: (snapshot) => {
+                if (activeSessionIdRef.current !== cmd.sessionId) return;
+                window.wisperHud?.submitPreflight({
+                  sessionId: cmd.sessionId,
+                  ...snapshot,
+                });
+              },
+              onPreflightInvalidate: () => {
+                if (activeSessionIdRef.current !== cmd.sessionId) return;
+                window.wisperHud?.invalidatePreflight(cmd.sessionId);
+              },
             });
             if (abortedSessionIdRef.current === cmd.sessionId || activeSessionIdRef.current !== cmd.sessionId) {
               await session.cancel();
@@ -205,10 +216,22 @@ export const HudApp: React.FC = () => {
           if (deadMicError) {
             setLocalErrorToast(deadMicError);
           }
+          if (res.opusPromise && !deadMicError) {
+            void res.opusPromise
+              .then((opusBuffer) => {
+                if (opusBuffer && opusBuffer.byteLength > 0) {
+                  void window.wisperHud
+                    ?.submitCorpusClip({ sessionId: sid, opusBuffer })
+                    .catch(() => {});
+                }
+              })
+              .catch(() => {});
+          }
           await window.wisperHud?.submitAudio({
             sessionId: sid,
             wavBuffer: res.wavBuffer,
             opusBuffer: res.opusBuffer,
+            reusePreflightSeq: res.reusePreflightSeq,
             durationMs: res.durationMs,
             speechDurationMs: res.speechDurationMs,
             peakLevel: res.peakLevel,

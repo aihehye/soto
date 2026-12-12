@@ -38,6 +38,12 @@ export const ARTIFACTS_META = {
     relativePath: path.join('models', 'rumble-2-flash', 'mmproj-Rumble-2-Flash-Q8_0.gguf'),
     minBytes: 180_000_000,
   },
+  qwenCorrector: {
+    modelName: 'Qwen3.5-2B (Q4_K_M)',
+    name: 'Qwen3.5-2B-Q4_K_M.gguf',
+    relativePath: path.join('models', 'qwen35-corrector', 'Qwen3.5-2B-Q4_K_M.gguf'),
+    minBytes: 1_000_000_000,
+  },
 } as const;
 
 export interface DownloadProgress {
@@ -211,6 +217,10 @@ function findResourceFile(relativePath: string, customResourcesDir?: string): st
 
 export function getCohereNanoModelPath(customResourcesDir?: string): string | null {
   return findResourceFile(ARTIFACTS_META.cohereNano.relativePath, customResourcesDir);
+}
+
+export function getQwenCorrectorModelPath(customResourcesDir?: string): string | null {
+  return findResourceFile(ARTIFACTS_META.qwenCorrector.relativePath, customResourcesDir);
 }
 
 export function downloadCohereNanoModel(onProgress: (p: DownloadProgress) => void): Promise<void> {

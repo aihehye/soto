@@ -816,4 +816,59 @@ describe('Hex neural cleanup during dictation', () => {
       h.cleanup();
     }
   });
+
+  it('reuses speculative end-of-speech preflight without re-transcribing and invalidates when speech resumes', async (t) => {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+    const h = createHarness({ asrText: 'preflight fast result' });
+    try {
+      // 1. Preflight hit: transcribe runs ONCE during recording, then submit reuses it
+      await h.sm.handlePttDown();
+      const s1 = h.recordCommands.at(-1)!.sessionId;
+      h.sm.handleAudioPreflight({
+        sessionId: s1,
+        preflightSeq: 1,
+        wavBuffer: Buffer.from([1, 2, 3, 4]),
+        speechDurationMs: 900,
+        totalDurationMs: 1200,
+      });
+      // Let preflight settle while user is still releasing PTT
+      await Promise.resolve();
+      await Promise.resolve();
+      t.mock.timers.tick(650);
+      await h.sm.handlePttUp();
+      await h.sm.handleAudioSubmitted({
+        sessionId: s1,
+        wavBuffer: Buffer.from([1, 2, 3, 4]),
+        reusePreflightSeq: 1,
+        speechDurationMs: 900,
+        totalDurationMs: 1200,
+      });
+      assert.equal(h.transcribeCalls.length, 1);
+      assert.equal(h.pasteCalls.at(-1)?.text, 'preflight fast result');
+
+      // 2. Preflight invalidated when speaker resumes -> falls back to full submit
+      await h.sm.handlePttDown();
+      const s2 = h.recordCommands.at(-1)!.sessionId;
+      h.sm.handleAudioPreflight({
+        sessionId: s2,
+        preflightSeq: 1,
+        wavBuffer: Buffer.from([1, 2, 3, 4]),
+        speechDurationMs: 600,
+        totalDurationMs: 800,
+      });
+      h.sm.invalidateAudioPreflight(s2);
+      t.mock.timers.tick(700);
+      await h.sm.handlePttUp();
+      await h.sm.handleAudioSubmitted({
+        sessionId: s2,
+        wavBuffer: Buffer.from([5, 6, 7, 8]),
+        speechDurationMs: 1200,
+        totalDurationMs: 1500,
+      });
+      assert.equal(h.transcribeCalls.length, 3);
+      assert.equal(h.pasteCalls.at(-1)?.text, 'preflight fast result');
+    } finally {
+      h.cleanup();
+    }
+  });
 });

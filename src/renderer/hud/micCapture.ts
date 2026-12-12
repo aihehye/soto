@@ -1,9 +1,19 @@
 import { RECORDING_SAMPLE_RATE } from '@shared/defaults';
 import type { AudioDeviceOption, MicProfile } from '@shared/types';
 
+export interface MicPreflightSnapshot {
+  preflightSeq: number;
+  wavBuffer: Uint8Array;
+  durationMs: number;
+  speechDurationMs: number;
+  peakLevel: number;
+}
+
 export interface MicCaptureResult {
   wavBuffer: Uint8Array;
   opusBuffer?: Uint8Array;
+  opusPromise?: Promise<Uint8Array | undefined>;
+  reusePreflightSeq?: number;
   durationMs: number;
   speechDurationMs: number;
   peakLevel: number;
@@ -36,6 +46,48 @@ const BAR_COUNT = 10;
 
 export const PRE_ROLL_MS = 250;
 export const TAIL_DRAIN_MS = 150;
+export const TAIL_DRAIN_MIN_MS = 24;
+export const TAIL_DRAIN_PREFLIGHT_CHECK_MS = 16;
+export const TAIL_DRAIN_SILENCE_MS = 40;
+export const TAIL_DRAIN_POLL_MS = 12;
+export const PREFLIGHT_SILENCE_MS = 140;
+export const PREFLIGHT_MIN_SPEECH_MS = 220;
+export const PREFLIGHT_COOLDOWN_MS = 650;
+const TAIL_SPEECH_PEAK_FLOOR = 0.014;
+const TAIL_SPEECH_NOISE_MULTIPLIER = 2.1;
+const TAIL_SPEECH_THRESHOLD_CAP = 0.12;
+
+export function computeChunkPeak(chunk: Float32Array): number {
+  let peak = 0;
+  for (let i = 0; i < chunk.length; i += 1) {
+    const abs = chunk[i] < 0 ? -chunk[i] : chunk[i];
+    if (abs > peak) peak = abs;
+  }
+  return peak;
+}
+
+export function estimateAmbientPeakFloor(preRollChunks: readonly Float32Array[]): number {
+  if (preRollChunks.length === 0) return 0;
+  const peaks: number[] = [];
+  for (const c of preRollChunks) {
+    if (c.length > 0) peaks.push(computeChunkPeak(c));
+  }
+  if (peaks.length === 0) return 0;
+  peaks.sort((a, b) => a - b);
+  // 25th percentile of pre-roll avoids being skewed if the speaker started slightly before key-down
+  const idx = Math.min(peaks.length - 1, Math.floor((peaks.length - 1) * 0.25));
+  return peaks[idx];
+}
+
+export function computeAdaptiveSpeechPeakThreshold(noiseFloorPeak: number): number {
+  if (!Number.isFinite(noiseFloorPeak) || noiseFloorPeak <= 0) {
+    return TAIL_SPEECH_PEAK_FLOOR;
+  }
+  return Math.max(
+    TAIL_SPEECH_PEAK_FLOOR,
+    Math.min(TAIL_SPEECH_THRESHOLD_CAP, noiseFloorPeak * TAIL_SPEECH_NOISE_MULTIPLIER),
+  );
+}
 export const WHISPER_TARGET_RMS = 0.1; // -20 dBFS linear RMS
 export const WHISPER_MAX_GAIN = 8.0;
 export const WHISPER_ACTIVITY_RMS_FLOOR = 0.0015; // ~ -56.5 dBFS, aligns with quiet silence floor
@@ -835,6 +887,8 @@ export async function startMicCapture(options: {
   micProfile?: MicProfile;
   whisperMode?: boolean;
   onLevels?: (bars: number[]) => void;
+  onPreflightReady?: (snapshot: MicPreflightSnapshot) => void;
+  onPreflightInvalidate?: () => void;
 }): Promise<MicCaptureSession> {
   const micProfile: MicProfile = options.micProfile ?? 'quiet';
   const whisperMode = Boolean(options.whisperMode) || micProfile === 'quiet';
@@ -845,10 +899,72 @@ export async function startMicCapture(options: {
   const chunks: Float32Array[] = pipeline.preRoll.drain();
   let sessionClosed = false;
   const startedAt = performance.now();
+  const actualSampleRate = pipeline.ctx.sampleRate || RECORDING_SAMPLE_RATE;
+  let noiseFloorPeak = estimateAmbientPeakFloor(chunks);
+  let lastActiveAudioAt = 0;
+  let activeSpeechMs = 0;
+  let preflightSeqCounter = 0;
+  let activePreflightSeq = 0;
+  let lastPreflightAt = 0;
+  let lastPreflightSnapshot: MicPreflightSnapshot | null = null;
 
   pipeline.activeSink = (chunk: Float32Array) => {
-    if (!sessionClosed) {
-      chunks.push(chunk);
+    if (sessionClosed) return;
+    chunks.push(chunk);
+    const now = performance.now();
+    const peak = computeChunkPeak(chunk);
+
+    // Track ambient room floor online (fast downward tracking, very slow upward drift).
+    if (noiseFloorPeak <= 0) {
+      noiseFloorPeak = peak;
+    } else if (peak < noiseFloorPeak) {
+      noiseFloorPeak = noiseFloorPeak * 0.85 + peak * 0.15;
+    } else if (peak < noiseFloorPeak * 1.5) {
+      noiseFloorPeak = noiseFloorPeak * 0.99 + peak * 0.01;
+    }
+
+    const speechPeakThreshold = computeAdaptiveSpeechPeakThreshold(noiseFloorPeak);
+
+    if (peak >= speechPeakThreshold) {
+      lastActiveAudioAt = now;
+      activeSpeechMs += (chunk.length / actualSampleRate) * 1000;
+      if (activePreflightSeq !== 0) {
+        activePreflightSeq = 0;
+        lastPreflightSnapshot = null;
+        options.onPreflightInvalidate?.();
+      }
+      return;
+    }
+
+    if (
+      options.onPreflightReady &&
+      activePreflightSeq === 0 &&
+      lastActiveAudioAt > 0 &&
+      activeSpeechMs >= PREFLIGHT_MIN_SPEECH_MS &&
+      now - lastActiveAudioAt >= PREFLIGHT_SILENCE_MS &&
+      now - lastPreflightAt >= PREFLIGHT_COOLDOWN_MS
+    ) {
+      const seq = ++preflightSeqCounter;
+      lastPreflightAt = now;
+      const { pcm, peak: snapshotPeak, speechDurationMs } = resampleFloat32(
+        chunks,
+        actualSampleRate,
+        RECORDING_SAMPLE_RATE,
+        whisperMode,
+      );
+      if (snapshotPeak > 0 && pcm.length > 0) {
+        const wavBuffer = encodeWavInt16(pcm, RECORDING_SAMPLE_RATE);
+        const snapshot: MicPreflightSnapshot = {
+          preflightSeq: seq,
+          wavBuffer,
+          durationMs: Math.max(0, Math.round(now - startedAt)),
+          speechDurationMs,
+          peakLevel: snapshotPeak,
+        };
+        activePreflightSeq = seq;
+        lastPreflightSnapshot = snapshot;
+        options.onPreflightReady(snapshot);
+      }
     }
   };
   const opusRecorder = startOpusRecorder(pipeline.stream);
@@ -896,24 +1012,64 @@ export async function startMicCapture(options: {
 
   return {
     stop: async () => {
-      const durationMs = Math.max(0, Math.round(performance.now() - startedAt));
-      // Drain tail audio from OS / AudioWorklet buffers before ending capture
-      await new Promise<void>((resolve) => setTimeout(resolve, TAIL_DRAIN_MS));
-      const actualSampleRate = ctx.sampleRate || RECORDING_SAMPLE_RATE;
+      const stopRequestedAt = performance.now();
+      const durationMs = Math.max(0, Math.round(stopRequestedAt - startedAt));
+
+      // Fast path: if end-of-speech speculative pre-flight is already active, wait just 16ms
+      // (2 AudioWorklet quanta) to confirm zero late speech arrived at key-up, then reuse it.
+      if (activePreflightSeq !== 0 && lastPreflightSnapshot) {
+        await new Promise<void>((resolve) => setTimeout(resolve, TAIL_DRAIN_PREFLIGHT_CHECK_MS));
+        if (activePreflightSeq !== 0 && lastPreflightSnapshot) {
+          const snap = lastPreflightSnapshot;
+          releaseSession();
+          const opusPromise = opusRecorder ? opusRecorder.stop() : Promise.resolve(undefined);
+          return {
+            wavBuffer: snap.wavBuffer,
+            reusePreflightSeq: snap.preflightSeq,
+            opusPromise,
+            durationMs,
+            speechDurationMs: snap.speechDurationMs,
+            peakLevel: snap.peakLevel,
+            deviceLabel,
+          };
+        }
+      }
+
+      // Smart silence-aware tail drain: always wait >= TAIL_DRAIN_MIN_MS (24ms) to flush
+      // AudioWorklet / OS audio buffers, then exit early as soon as >= 40ms of trailing
+      // silence has passed (instead of blindly sleeping 150ms when the speaker already paused).
+      const elapsedSoFar = performance.now() - stopRequestedAt;
+      if (elapsedSoFar < TAIL_DRAIN_MIN_MS) {
+        await new Promise<void>((resolve) =>
+          setTimeout(resolve, TAIL_DRAIN_MIN_MS - elapsedSoFar),
+        );
+      }
+      while (performance.now() - stopRequestedAt < TAIL_DRAIN_MS) {
+        if (lastActiveAudioAt === 0 || performance.now() - lastActiveAudioAt >= TAIL_DRAIN_SILENCE_MS) {
+          break;
+        }
+        const remaining = TAIL_DRAIN_MS - (performance.now() - stopRequestedAt);
+        if (remaining <= 0) break;
+        await new Promise<void>((resolve) =>
+          setTimeout(resolve, Math.min(TAIL_DRAIN_POLL_MS, remaining)),
+        );
+      }
+
+      const stopSampleRate = ctx.sampleRate || RECORDING_SAMPLE_RATE;
       releaseSession();
+      // Never block WAV submission on MediaRecorder Opus flush (saves 50-250ms per dictation).
       const opusPromise = opusRecorder ? opusRecorder.stop() : Promise.resolve(undefined);
 
       const { pcm, peak, speechDurationMs } = resampleFloat32(
         chunks,
-        actualSampleRate,
+        stopSampleRate,
         RECORDING_SAMPLE_RATE,
         whisperMode,
       );
       const wavBuffer = encodeWavInt16(pcm, RECORDING_SAMPLE_RATE);
-      const opusBuffer = await opusPromise;
       return {
         wavBuffer,
-        opusBuffer,
+        opusPromise,
         durationMs,
         speechDurationMs,
         peakLevel: peak,
@@ -921,6 +1077,8 @@ export async function startMicCapture(options: {
       };
     },
     cancel: async () => {
+      activePreflightSeq = 0;
+      lastPreflightSnapshot = null;
       chunks.length = 0;
       opusRecorder?.cancel();
       releaseSession();

@@ -2,8 +2,9 @@ import crypto from 'node:crypto';
 // @ts-ignore Node --experimental-strip-types requires explicit .ts extension
 import { DICTATION_DEBOUNCE_MS, DOUBLE_TAP_WINDOW_MS, MAX_RECORDING_STOP_MS, MAX_RECORDING_WARN_MS } from '../shared/defaults.ts';
 // @ts-ignore Node --experimental-strip-types requires explicit .ts extension
-import { runTextPipeline, runTextPipelineWithNeuralCleanup, type TextPipelineOptions } from './pipeline/textPipeline.ts';
+import { runTextPipeline, runTextPipelineWithPostProcessing, type TextPipelineOptions } from './pipeline/textPipeline.ts';
 import type { HexCleanupRequest } from './pipeline/hexCleanupRunner';
+import type { QwenCorrectorRequest } from './pipeline/qwenCorrector';
 // @ts-ignore Node --experimental-strip-types requires explicit .ts extension
 import { recordCorrectionSighting, scheduleCorrectionWatch, shouldAutoPromoteCorrection } from './pipeline/correctionWatcher.ts';
 // @ts-ignore Node --experimental-strip-types requires explicit .ts extension
@@ -28,6 +29,7 @@ export interface StateMachineDeps {
   asr: AsrBackend;
   db: AppDatabase;
   neuralCleanup?: (request: HexCleanupRequest) => Promise<string>;
+  qwenCorrector?: (request: QwenCorrectorRequest) => Promise<string>;
   corpusStore?: Pick<CorpusStore, 'saveClip'>;
   sendHudState: (payload: HudPayload) => void;
   sendRecordCommand: (cmd: {
@@ -47,10 +49,34 @@ export interface AudioSubmitPayload {
   sessionId: string;
   wavBuffer: Buffer;
   opusBuffer?: Buffer;
+  reusePreflightSeq?: number;
   speechDurationMs: number;
   totalDurationMs: number;
   isSilent?: boolean;
   error?: string;
+}
+
+export interface AudioPreflightPayload {
+  sessionId: string;
+  preflightSeq: number;
+  wavBuffer: Buffer;
+  speechDurationMs: number;
+  totalDurationMs: number;
+}
+
+interface DictationInferenceResult {
+  rawText: string;
+  detectedLanguage?: string;
+  asrUsage?: { promptTokens: number; completionTokens: number; totalTokens: number; estimated?: boolean };
+  trace: ReturnType<typeof runTextPipeline>;
+  useQwenCorrector: boolean;
+}
+
+interface ActivePreflight {
+  sessionId: string;
+  seq: number;
+  abortController: AbortController;
+  promise: Promise<DictationInferenceResult | null>;
 }
 
 const ERROR_RESET_DELAY_MS = 3500;
@@ -193,6 +219,10 @@ export class DictationStateMachine {
   private audioMutedByUs = false;
   private mediaPausedByUs = false;
   private muteChain: Promise<void> = Promise.resolve();
+  private processingAbortController: AbortController | null = null;
+  private activePreflight: ActivePreflight | null = null;
+  private pendingCorpusBySession = new Map<string, Buffer>();
+  private completedHistoryBySession = new Map<string, string>();
   private disposed = false;
 
   constructor(deps: StateMachineDeps) {
@@ -335,7 +365,132 @@ export class DictationStateMachine {
     return this.muteChain;
   }
 
+  private abortActivePreflight(): void {
+    if (this.activePreflight) {
+      this.activePreflight.abortController.abort();
+      this.activePreflight = null;
+    }
+  }
+
+  private async runDictationInference(
+    wavBuffer: Buffer,
+    speechDurationMs: number,
+    capturedApp: ForegroundAppInfo,
+    settings: AppSettings,
+    abortController: AbortController
+  ): Promise<DictationInferenceResult> {
+    const dictionary = this.deps.db.listDictionary();
+    const windowContextTokens = extractWindowContextTokens(capturedApp.title, 10);
+    const hasPreGainSpeech = speechDurationMs > 0;
+    const contextHints =
+      settings.useDictionaryHints && hasPreGainSpeech
+        ? buildDictionaryContextHints(dictionary, capturedApp.title)
+        : undefined;
+
+    const asrResult = await this.deps.asr.transcribe({
+      wavBuffer,
+      language: settings.language,
+      rumble: settings.rumble,
+      contextHints,
+      micProfile: settings.micProfile,
+    });
+    const rawText = isDictionaryHintEcho(asrResult.rawText, contextHints, speechDurationMs)
+      ? ''
+      : asrResult.rawText;
+    const detectedLanguage = asrResult.detectedLanguage;
+    const asrUsage = asrResult.usage;
+
+    const snippets = this.deps.db.listSnippets();
+    const regexRules = this.deps.db.listRegexRules();
+    const pipelineOptions: TextPipelineOptions = {
+      dictionary,
+      snippets,
+      regexRules,
+      cleanup: settings.cleanup,
+      targetAppName: capturedApp.processName,
+      contextTerms: windowContextTokens,
+    };
+    const useHexCleanup = settings.neuralCleanupEnabled && Boolean(this.deps.neuralCleanup);
+    const useQwenCorrector = settings.qwenCorrectorEnabled && Boolean(this.deps.qwenCorrector);
+    const effectiveLanguage =
+      settings.language.toLowerCase() === 'auto'
+        ? detectedLanguage ?? settings.language
+        : settings.language;
+
+    let trace;
+    if (useHexCleanup || useQwenCorrector) {
+      trace = await runTextPipelineWithPostProcessing(rawText, pipelineOptions, {
+        language: effectiveLanguage,
+        verbatim: settings.rumble.verbatim,
+        neuralCleanupStyle: settings.neuralCleanupStyle,
+        hexCleanup: useHexCleanup ? this.deps.neuralCleanup : undefined,
+        qwenCorrector: useQwenCorrector ? this.deps.qwenCorrector : undefined,
+        signal: abortController.signal,
+      });
+    } else {
+      trace = runTextPipeline(rawText, pipelineOptions);
+    }
+
+    return { rawText, detectedLanguage, asrUsage, trace, useQwenCorrector };
+  }
+
+  handleAudioPreflight(payload: AudioPreflightPayload): void {
+    if (
+      this.disposed ||
+      !this.sessionId ||
+      payload.sessionId !== this.sessionId ||
+      (this.state !== 'active_ptt' && this.state !== 'active_popo') ||
+      payload.wavBuffer.length === 0
+    ) {
+      return;
+    }
+
+    this.abortActivePreflight();
+    const activeSessionId = this.sessionId;
+    const settings = this.deps.getSettings();
+    const abortController = new AbortController();
+
+    const promise = (async (): Promise<DictationInferenceResult | null> => {
+      try {
+        const capturedApp =
+          this.activeForegroundApp ??
+          (this.foregroundAppPromise ? await this.foregroundAppPromise : null) ??
+          FALLBACK_APP;
+        if (this.disposed || abortController.signal.aborted || this.sessionId !== activeSessionId) {
+          return null;
+        }
+        const result = await this.runDictationInference(
+          payload.wavBuffer,
+          payload.speechDurationMs,
+          capturedApp,
+          settings,
+          abortController
+        );
+        if (this.disposed || abortController.signal.aborted || this.sessionId !== activeSessionId) {
+          return null;
+        }
+        return result;
+      } catch {
+        return null;
+      }
+    })();
+
+    this.activePreflight = {
+      sessionId: activeSessionId,
+      seq: payload.preflightSeq,
+      abortController,
+      promise,
+    };
+  }
+
+  invalidateAudioPreflight(sessionId: string): void {
+    if (this.activePreflight && this.activePreflight.sessionId === sessionId) {
+      this.abortActivePreflight();
+    }
+  }
+
   private async startRecordingSession(mode: 'active_ptt' | 'active_popo'): Promise<void> {
+    this.abortActivePreflight();
     this.clearErrorResetTimer();
     this.clearSuggestionToastTimer();
     this.clearSessionTimers();
@@ -395,7 +550,8 @@ export class DictationStateMachine {
     this.emitRecordCommand('stop', activeSessionId, settings);
     this.emitHudState();
 
-    await this.unmuteAudioSafely();
+    // Unmute in background so COM/pactl round-trips never delay stop-command delivery or ASR.
+    void this.unmuteAudioSafely();
   }
 
   private enterErrorState(message: string): void {
@@ -446,6 +602,7 @@ export class DictationStateMachine {
 
     if (elapsed < DICTATION_DEBOUNCE_MS) {
       this.clearSessionTimers();
+      this.abortActivePreflight();
       const cancelledSessionId = this.sessionId;
       const settings = this.deps.getSettings();
 
@@ -524,6 +681,7 @@ export class DictationStateMachine {
     if (this.disposed || this.state !== 'active_ptt') return;
 
     this.clearSessionTimers();
+    this.abortActivePreflight();
     const cancelledSessionId = this.sessionId;
     const settings = this.deps.getSettings();
 
@@ -558,6 +716,9 @@ export class DictationStateMachine {
 
     this.clearSessionTimers();
     this.clearErrorResetTimer();
+    this.abortActivePreflight();
+    this.processingAbortController?.abort();
+    this.processingAbortController = null;
     this.lastTapAt = 0;
     this.shortTapStreak = 0;
     this.sessionId = null;
@@ -583,10 +744,12 @@ export class DictationStateMachine {
     this.shortTapStreak = 0;
     this.lastTapAt = 0;
 
-    await this.unmuteAudioSafely();
+    // Fire unmute in the background — do not block ASR transcription on WASAPI/pactl I/O.
+    void this.unmuteAudioSafely();
     if (this.disposed || this.sessionId !== activeSessionId) return;
 
-    if (payload.error || payload.isSilent || payload.wavBuffer.length === 0) {
+    if (payload.error || payload.isSilent || (payload.wavBuffer.length === 0 && !payload.reusePreflightSeq)) {
+      this.abortActivePreflight();
       const msg = payload.error?.trim() || 'No audio detected — check your microphone';
       this.enterErrorState(msg);
       return;
@@ -604,59 +767,58 @@ export class DictationStateMachine {
 
     if (this.disposed || this.sessionId !== activeSessionId) return;
 
-    const dictionary = this.deps.db.listDictionary();
-    const windowContextTokens = extractWindowContextTokens(capturedApp.title, 10);
-    const hasPreGainSpeech = payload.speechDurationMs > 0;
-    const contextHints =
-      settings.useDictionaryHints && hasPreGainSpeech
-        ? buildDictionaryContextHints(dictionary, capturedApp.title)
-        : undefined;
-
-    let rawText = '';
-    let detectedLanguage: string | undefined;
-    let asrUsage: { promptTokens: number; completionTokens: number; totalTokens: number; estimated?: boolean } | undefined;
-    try {
-      const asrResult = await this.deps.asr.transcribe({
-        wavBuffer: payload.wavBuffer,
-        language: settings.language,
-        rumble: settings.rumble,
-        contextHints,
-        micProfile: settings.micProfile,
-      });
-      rawText = isDictionaryHintEcho(asrResult.rawText, contextHints, payload.speechDurationMs)
-        ? ''
-        : asrResult.rawText;
-      detectedLanguage = asrResult.detectedLanguage;
-      asrUsage = asrResult.usage;
-    } catch (err) {
+    let inference: DictationInferenceResult | null = null;
+    if (
+      payload.reusePreflightSeq &&
+      this.activePreflight &&
+      this.activePreflight.sessionId === activeSessionId &&
+      this.activePreflight.seq === payload.reusePreflightSeq
+    ) {
+      const pf = this.activePreflight;
+      this.activePreflight = null;
+      this.processingAbortController = pf.abortController;
+      try {
+        inference = await pf.promise;
+      } finally {
+        if (this.processingAbortController === pf.abortController) {
+          this.processingAbortController = null;
+        }
+      }
       if (this.disposed || this.sessionId !== activeSessionId) return;
-      const msg = err instanceof Error ? err.message : 'Transcription failed';
-      this.enterErrorState(msg);
-      return;
+    } else {
+      this.abortActivePreflight();
+    }
+
+    if (!inference) {
+      if (payload.wavBuffer.length === 0) {
+        this.enterErrorState('No audio detected — check your microphone');
+        return;
+      }
+      const abortController = new AbortController();
+      this.processingAbortController = abortController;
+      try {
+        inference = await this.runDictationInference(
+          payload.wavBuffer,
+          payload.speechDurationMs,
+          capturedApp,
+          settings,
+          abortController
+        );
+      } catch (err) {
+        if (this.disposed || this.sessionId !== activeSessionId) return;
+        const msg = err instanceof Error ? err.message : 'Transcription failed';
+        this.enterErrorState(msg);
+        return;
+      } finally {
+        if (this.processingAbortController === abortController) {
+          this.processingAbortController = null;
+        }
+      }
     }
 
     if (this.disposed || this.sessionId !== activeSessionId) return;
 
-    const snippets = this.deps.db.listSnippets();
-    const regexRules = this.deps.db.listRegexRules();
-    const pipelineOptions: TextPipelineOptions = {
-      dictionary,
-      snippets,
-      regexRules,
-      cleanup: settings.cleanup,
-      targetAppName: capturedApp.processName,
-      contextTerms: windowContextTokens,
-    };
-    const trace = settings.neuralCleanupEnabled && this.deps.neuralCleanup
-      ? await runTextPipelineWithNeuralCleanup(rawText, pipelineOptions, {
-          language: settings.language.toLowerCase() === 'auto'
-            ? detectedLanguage ?? settings.language : settings.language,
-          style: settings.neuralCleanupStyle,
-          verbatim: settings.rumble.verbatim,
-        }, this.deps.neuralCleanup)
-      : runTextPipeline(rawText, pipelineOptions);
-
-    if (this.disposed || this.sessionId !== activeSessionId) return;
+    const { rawText, detectedLanguage, asrUsage, trace, useQwenCorrector } = inference;
 
     if (trace.matchedDictionaryIds.length > 0) {
       this.deps.db.incrementDictionaryUsage(trace.matchedDictionaryIds);
@@ -675,13 +837,27 @@ export class DictationStateMachine {
       return;
     }
 
-    const pasteResult = await this.deps.platform.pasteText({
-      text: textToPaste,
-      restoreClipboard: settings.restoreClipboardAfterPaste,
-      isTerminal: capturedApp.isTerminal,
-      terminalMode: settings.terminalPasteMode,
-      linuxPasteBackend: settings.linuxPasteBackend,
-    });
+    let switchedAppsBeforePaste = false;
+    if (useQwenCorrector && capturedApp.processName) {
+      const currentApp = await this.deps.platform.getForegroundApp().catch(() => null);
+      if (this.disposed || this.sessionId !== activeSessionId) return;
+      if (
+        currentApp?.processName &&
+        currentApp.processName.toLowerCase() !== capturedApp.processName.toLowerCase()
+      ) {
+        switchedAppsBeforePaste = true;
+      }
+    }
+
+    const pasteResult = switchedAppsBeforePaste
+      ? { ok: false, error: 'Target app changed before paste' }
+      : await this.deps.platform.pasteText({
+          text: textToPaste,
+          restoreClipboard: settings.restoreClipboardAfterPaste,
+          isTerminal: capturedApp.isTerminal,
+          terminalMode: settings.terminalPasteMode,
+          linuxPasteBackend: settings.linuxPasteBackend,
+        });
 
     if (this.disposed || this.sessionId !== activeSessionId) return;
 
@@ -708,8 +884,20 @@ export class DictationStateMachine {
       mode: 'dictation',
     });
     this.deps.onHistoryAdded(historyEntry);
-    if (payload.opusBuffer && payload.opusBuffer.length > 0 && this.deps.corpusStore) {
-      void this.deps.corpusStore.saveClip(historyEntry.id, payload.opusBuffer).catch(() => {});
+    const deferredOpus = this.pendingCorpusBySession.get(activeSessionId);
+    if (deferredOpus) {
+      this.pendingCorpusBySession.delete(activeSessionId);
+    }
+    const opusToSave =
+      payload.opusBuffer && payload.opusBuffer.length > 0 ? payload.opusBuffer : deferredOpus;
+    if (opusToSave && opusToSave.length > 0 && this.deps.corpusStore) {
+      void this.deps.corpusStore.saveClip(historyEntry.id, opusToSave).catch(() => {});
+    } else if (this.deps.corpusStore) {
+      this.completedHistoryBySession.set(activeSessionId, historyEntry.id);
+      if (this.completedHistoryBySession.size > 16) {
+        const oldest = this.completedHistoryBySession.keys().next().value;
+        if (oldest) this.completedHistoryBySession.delete(oldest);
+      }
     }
 
     this.sessionId = null;
@@ -722,7 +910,9 @@ export class DictationStateMachine {
       this.deps.playSound('alert');
       const pasteShortcut = settings.shortcuts.pasteLast || 'Alt+Shift+Z';
       this.emitHudState({
-        message: `Copied — press ${pasteShortcut} to paste`,
+        message: switchedAppsBeforePaste
+          ? `Copied — target app changed before paste (press ${pasteShortcut} to paste)`
+          : `Copied — press ${pasteShortcut} to paste`,
         kind: 'warning',
       });
       return;
@@ -918,6 +1108,23 @@ export class DictationStateMachine {
     }
   }
 
+  attachCorpusClip(sessionId: string, opusBuffer: Buffer): void {
+    if (this.disposed || !sessionId || opusBuffer.length === 0 || !this.deps.corpusStore) {
+      return;
+    }
+    const completedHistoryId = this.completedHistoryBySession.get(sessionId);
+    if (completedHistoryId) {
+      this.completedHistoryBySession.delete(sessionId);
+      void this.deps.corpusStore.saveClip(completedHistoryId, opusBuffer).catch(() => {});
+      return;
+    }
+    this.pendingCorpusBySession.set(sessionId, opusBuffer);
+    if (this.pendingCorpusBySession.size > 8) {
+      const oldest = this.pendingCorpusBySession.keys().next().value;
+      if (oldest) this.pendingCorpusBySession.delete(oldest);
+    }
+  }
+
   setHovering(hovering: boolean): void {
     if (this.disposed) return;
     this.isHovering = hovering;
@@ -940,6 +1147,9 @@ export class DictationStateMachine {
 
   dispose(): void {
     this.disposed = true;
+    this.abortActivePreflight();
+    this.processingAbortController?.abort();
+    this.processingAbortController = null;
     this.clearSessionTimers();
     this.clearErrorResetTimer();
     this.clearSuggestionToastTimer();

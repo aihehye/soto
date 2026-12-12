@@ -837,8 +837,10 @@ namespace WisperFlowHelper
             SetClipboardTextWithExclusions(text);
             _pendingRestoreSeq = NativeMethods.GetClipboardSequenceNumber();
 
-            ReleaseAnyHeldModifiers();
-            Thread.Sleep(15);
+            if (ReleaseAnyHeldModifiers())
+            {
+                Thread.Sleep(15);
+            }
 
             if (isTerminal && string.Equals(terminalMode, "shift-insert", StringComparison.OrdinalIgnoreCase))
             {
@@ -899,7 +901,7 @@ namespace WisperFlowHelper
             throw new InvalidOperationException("Failed to acquire Windows clipboard");
         }
 
-        private static void ReleaseAnyHeldModifiers()
+        private static bool ReleaseAnyHeldModifiers()
         {
             ushort[] mods =
             {
@@ -919,7 +921,9 @@ namespace WisperFlowHelper
             if (inputs.Count > 0)
             {
                 NativeMethods.SendInput((uint)inputs.Count, inputs.ToArray(), Marshal.SizeOf<NativeMethods.INPUT>());
+                return true;
             }
+            return false;
         }
 
         private static void SendKeyChord(ushort[] modifiers, ushort key)

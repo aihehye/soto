@@ -52,6 +52,17 @@ export interface RumbleOptions {
 
 export type HexCleanupStyle = 'prose' | 'casual';
 export type HexCleanupWorkerState = 'idle' | 'starting' | 'ready' | 'unhealthy';
+export type QwenCorrectorWorkerState = 'idle' | 'starting' | 'ready' | 'unhealthy';
+
+export interface QwenCorrectorStatus {
+  modelName: string;
+  modelPresent: boolean;
+  runtimePresent: boolean;
+  worker: QwenCorrectorWorkerState;
+  activeDeviceId: string;
+  activeDeviceName: string;
+  errorMessage?: string;
+}
 
 export interface HexCleanupDownloadProgress {
   phase: 'downloading' | 'verifying' | 'installing';
@@ -96,6 +107,7 @@ export interface AppSettings {
   cleanup: CleanupOptions;
   neuralCleanupEnabled: boolean;
   neuralCleanupStyle: HexCleanupStyle;
+  qwenCorrectorEnabled: boolean;
   micProfile: MicProfile;
   whisperModeBoost: boolean; // high-gain mic boost toggle
   asrEngine: 'llama-server' | 'crispasr';

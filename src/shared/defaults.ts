@@ -156,6 +156,7 @@ export function createDefaultSettings(platform: PlatformKind = process.platform 
     theme: isLinux ? 'omarchy' : 'dark',
     neuralCleanupEnabled: false,
     neuralCleanupStyle: 'prose',
+    qwenCorrectorEnabled: false,
     cleanup: {
       stripExtraFillers: true,
       normalizeSpacing: true,

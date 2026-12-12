@@ -10,6 +10,7 @@ import type {
   HistoryEntry,
   ModelStatus,
   HexCleanupStatus,
+  QwenCorrectorStatus,
   OmarchyEnvironment,
   OmarchyPalette,
   PipelineTrace,
@@ -132,6 +133,11 @@ export const wisperHubApi = {
   downloadHexCleanupModel: (): Promise<HexCleanupStatus> => ipcRenderer.invoke(IPC.HEX_CLEANUP_DOWNLOAD),
   onHexCleanupStatus: (cb: (status: HexCleanupStatus) => void): (() => void) =>
     subscribe<HexCleanupStatus>(IPC.EVENT_HEX_CLEANUP_STATUS, cb),
+
+  getQwenCorrectorStatus: (): Promise<QwenCorrectorStatus> =>
+    ipcRenderer.invoke(IPC.QWEN_CORRECTOR_STATUS),
+  onQwenCorrectorStatus: (cb: (status: QwenCorrectorStatus) => void): (() => void) =>
+    subscribe<QwenCorrectorStatus>(IPC.EVENT_QWEN_CORRECTOR_STATUS, cb),
 
   // Model & GPU
   getModelStatus: (): Promise<ModelStatus> => ipcRenderer.invoke(IPC.MODEL_STATUS),

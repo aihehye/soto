@@ -1,26 +1,33 @@
 import fs from 'node:fs';
 import net from 'node:net';
+import path from 'node:path';
 import { execFile, spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { GpuDeviceInfo, ModelStatus } from '../../shared/types';
 import type { AsrBackend, TokenUsage, TranscribeRequest, TranscribeResult } from './types';
-import { getLlamaServerBinaryPath, getModelPaths } from './modelManager';
+// @ts-ignore Node --experimental-strip-types requires explicit .ts extension
+import { getLlamaServerBinaryPath, getModelPaths } from './modelManager.ts';
 import {
-  applyHighPassWav,
-  applySpeechEqWav,
-  compactInternalSilenceWav,
   computeWavStats,
   DEFAULT_MAX_CHUNK_SEC,
   DEFAULT_MIN_CHUNK_SEC,
   encodePcm16MonoWav,
-  getSilenceRmsThreshold,
-  hasActiveSpeechWav,
-  splitWavIntoChunks,
-  trimSilenceWav,
-} from './wavUtils';
+  preprocessWavForAsr,
+// @ts-ignore Node --experimental-strip-types requires explicit .ts extension
+} from './wavUtils.ts';
 
 const execFileAsync = promisify(execFile);
+
+export function withLinuxBinaryLibPath(binPath: string, baseEnv: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  if (process.platform !== 'linux') return baseEnv;
+  const binDir = path.dirname(binPath);
+  const existing = baseEnv.LD_LIBRARY_PATH;
+  return {
+    ...baseEnv,
+    LD_LIBRARY_PATH: existing ? `${binDir}:${existing}` : binDir,
+  };
+}
 
 export function parseDeviceListOutput(output: string): GpuDeviceInfo[] {
   const devices: GpuDeviceInfo[] = [];
@@ -84,11 +91,17 @@ export function pickBestGpuDevice(
     if (explicit) return explicit;
   }
 
-  const discreteNvidia = devices.find(
-    (d) =>
-      d.vendor === 'nvidia' &&
-      (d.isDiscrete || /rtx|gtx|geforce/i.test(d.description))
-  );
+  const isCuda = (d: GpuDeviceInfo) => /^cuda/i.test(d.id);
+  const isDiscreteNvidia = (d: GpuDeviceInfo) =>
+    d.vendor === 'nvidia' && (d.isDiscrete || /rtx|gtx|geforce/i.test(d.description));
+
+  const cudaNvidia = devices.find((d) => isCuda(d) && isDiscreteNvidia(d));
+  if (cudaNvidia) return cudaNvidia;
+
+  const anyCudaNvidia = devices.find((d) => isCuda(d) && d.vendor === 'nvidia');
+  if (anyCudaNvidia) return anyCudaNvidia;
+
+  const discreteNvidia = devices.find(isDiscreteNvidia);
   if (discreteNvidia) return discreteNvidia;
 
   const anyNvidia = devices.find((d) => d.vendor === 'nvidia');
@@ -327,6 +340,7 @@ export class LlamaServerBackend implements AsrBackend {
         encoding: 'utf8',
         timeout: 10000,
         windowsHide: true,
+        env: withLinuxBinaryLibPath(binPath),
       });
       const devices = parseDeviceListOutput(`${stdout ?? ''}\n${stderr ?? ''}`);
       this.updateStatus({ availableDevices: devices });
@@ -406,6 +420,8 @@ export class LlamaServerBackend implements AsrBackend {
       '--no-webui',
       '-c',
       '4096',
+      '-fa',
+      'on',
     ];
     if (chosen && chosen.id !== 'auto') {
       args.push('--device', chosen.id);
@@ -416,6 +432,7 @@ export class LlamaServerBackend implements AsrBackend {
     const proc = spawn(binPath, args, {
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
+      env: withLinuxBinaryLibPath(binPath),
     });
 
     proc.stderr?.on('data', (chunk: Buffer | string) => {
@@ -535,19 +552,17 @@ export class LlamaServerBackend implements AsrBackend {
     }
 
     const t0 = performance.now();
-    const highPassed = applyHighPassWav(req.wavBuffer);
-    const rmsThreshold = getSilenceRmsThreshold(req.micProfile ?? 'quiet');
-    if (!hasActiveSpeechWav(highPassed, rmsThreshold)) {
+    const { hasSpeech, chunks } = preprocessWavForAsr(req.wavBuffer, {
+      micProfile: req.micProfile ?? 'quiet',
+      maxChunkSec: DEFAULT_MAX_CHUNK_SEC,
+      minChunkSec: DEFAULT_MIN_CHUNK_SEC,
+    });
+    if (!hasSpeech || chunks.length === 0) {
       return {
         rawText: '',
         asrLatencyMs: Math.round(performance.now() - t0),
       };
     }
-
-    const trimmed = trimSilenceWav(highPassed, 80, 110, rmsThreshold);
-    const compacted = compactInternalSilenceWav(trimmed, { rmsThreshold });
-    const preprocessed = applySpeechEqWav(compacted, { includeHighPass: false });
-    const chunks = splitWavIntoChunks(preprocessed, DEFAULT_MAX_CHUNK_SEC, DEFAULT_MIN_CHUNK_SEC);
 
     const texts: string[] = [];
     let detectedLanguage: string | undefined;

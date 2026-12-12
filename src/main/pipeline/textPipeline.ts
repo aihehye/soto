@@ -1,6 +1,7 @@
 // @ts-ignore Node --experimental-strip-types requires explicit .ts extension
 import { COMMON_ENGLISH_WORDS } from './typoFixer.ts';
 import type { HexCleanupRequest } from './hexCleanupRunner';
+import type { QwenCorrectorRequest } from './qwenCorrector';
 import type {
   CleanupOptions,
   DictionaryEntry,
@@ -733,39 +734,108 @@ function applyExactDictionaryReplacements(
   });
 }
 
+export interface PostProcessingOptions {
+  language: string;
+  verbatim: boolean;
+  neuralCleanupStyle: HexCleanupRequest['style'];
+  hexCleanup?: (request: HexCleanupRequest) => Promise<string>;
+  qwenCorrector?: (request: QwenCorrectorRequest) => Promise<string>;
+  signal?: AbortSignal;
+}
+
+export async function runTextPipelineWithPostProcessing(
+  rawAsrText: string,
+  opts: TextPipelineOptions,
+  post: PostProcessingOptions,
+): Promise<PipelineTrace> {
+  const prepared = prepareText(rawAsrText, opts.snippets);
+  const { exactMatch, afterPrefixStrip } = prepared;
+  let text = afterPrefixStrip;
+  let preMatchedDictionaryIds: Set<string> | undefined;
+  const language = post.language.trim().replace(/^English$/i, 'en');
+  if (
+    !exactMatch &&
+    text &&
+    !post.verbatim &&
+    /^en(?:[-_]|$)/i.test(language) &&
+    (post.hexCleanup || post.qwenCorrector)
+  ) {
+    // Apply exact dictionary replacements once before Hex/Qwen so they see canonical
+    // protected terms instead of raw misheard trigger phrases and never double-apply.
+    preMatchedDictionaryIds = new Set<string>();
+    text = applyExactDictionaryReplacements(text, opts.dictionary, preMatchedDictionaryIds);
+
+    const dictionaryVocabTerms = new Set(
+      opts.dictionary
+        .filter((entry) => entry.enabled)
+        .map((entry) => entry.replacement?.trim() || entry.phrase.trim())
+    );
+    dictionaryVocabTerms.delete('');
+
+    const dynamicContextTerms = new Set(
+      (opts.contextTerms ?? []).map((t) => t.trim()).filter((t) => t && !dictionaryVocabTerms.has(t))
+    );
+
+    const vocabularyTerms = new Set([...dictionaryVocabTerms, ...dynamicContextTerms]);
+    vocabularyTerms.delete('');
+
+    const hexProtectedTerms = [...vocabularyTerms];
+    const qwenProtectedTerms = new Set([
+      ...vocabularyTerms,
+      ...opts.snippets
+        .filter((snippet) => snippet.enabled && !snippet.exactOnly)
+        .map((snippet) => snippet.trigger.trim()),
+    ]);
+    qwenProtectedTerms.delete('');
+
+    if (post.hexCleanup && !post.signal?.aborted) {
+      try {
+        const cleaned = await post.hexCleanup({
+          language,
+          style: post.neuralCleanupStyle,
+          verbatim: post.verbatim,
+          text,
+          asrFamily: 'qwen3',
+          protectedTerms: hexProtectedTerms,
+        });
+        if (cleaned.trim()) text = cleaned;
+      } catch {
+        // Continue through the existing text rules when Hex cleanup fails.
+      }
+    }
+
+    if (post.qwenCorrector && !post.signal?.aborted) {
+      try {
+        const corrected = await post.qwenCorrector({
+          text,
+          language,
+          verbatim: post.verbatim,
+          vocabularyTerms: [...dictionaryVocabTerms],
+          dynamicVocabularyTerms: [...dynamicContextTerms],
+          protectedTerms: [...qwenProtectedTerms],
+          signal: post.signal,
+        });
+        if (corrected.trim()) text = corrected;
+      } catch {
+        // Gracefully fall back to prior text when Qwen correction fails.
+      }
+    }
+  }
+  return finishTextPipeline(rawAsrText, opts, prepared, text, preMatchedDictionaryIds);
+}
+
 export async function runTextPipelineWithNeuralCleanup(
   rawAsrText: string,
   opts: TextPipelineOptions,
   settings: Pick<HexCleanupRequest, 'language' | 'style' | 'verbatim'>,
   cleanup: (request: HexCleanupRequest) => Promise<string>,
 ): Promise<PipelineTrace> {
-  const prepared = prepareText(rawAsrText, opts.snippets);
-  const { exactMatch, afterPrefixStrip } = prepared;
-  let text = afterPrefixStrip;
-  let preMatchedDictionaryIds: Set<string> | undefined;
-  const language = settings.language.trim().replace(/^English$/i, 'en');
-  if (!exactMatch && text && !settings.verbatim && /^en(?:[-_]|$)/i.test(language)) {
-    // Apply exact dictionary replacements before Hex (matching Hex's own correction-before-tagger order)
-    // so Hex sees the canonical protected terms instead of raw misheard trigger phrases.
-    preMatchedDictionaryIds = new Set<string>();
-    text = applyExactDictionaryReplacements(text, opts.dictionary, preMatchedDictionaryIds);
-
-    const protectedTerms = new Set([
-      ...opts.dictionary.filter((entry) => entry.enabled)
-        .map((entry) => entry.replacement?.trim() || entry.phrase.trim()),
-      ...(opts.contextTerms ?? []),
-    ]);
-    protectedTerms.delete('');
-    try {
-      const cleaned = await cleanup({
-        ...settings, text, language, asrFamily: 'qwen3', protectedTerms: [...protectedTerms],
-      });
-      if (cleaned.trim()) text = cleaned;
-    } catch {
-      // Continue through the existing text rules when cleanup fails.
-    }
-  }
-  return finishTextPipeline(rawAsrText, opts, prepared, text, preMatchedDictionaryIds);
+  return runTextPipelineWithPostProcessing(rawAsrText, opts, {
+    language: settings.language,
+    verbatim: settings.verbatim,
+    neuralCleanupStyle: settings.style,
+    hexCleanup: cleanup,
+  });
 }
 
 function finishTextPipeline(

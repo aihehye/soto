@@ -36,8 +36,10 @@ const {
   RollingPreRollBuffer,
   computeActiveSpeechRms,
   computeActiveSpeechWhisperGain,
+  computeAdaptiveSpeechPeakThreshold,
   computeWhisperGainFromRms,
   createAudioConstraints,
+  estimateAmbientPeakFloor,
   resampleFloat32,
   softLimitSample,
   PRE_ROLL_MS,
@@ -191,4 +193,19 @@ test('resampleFloat32 computes speechDurationMs before whisper boost and avoids 
   const silenceRes = resampleFloat32([silence], sr, sr, true);
   assert.equal(silenceRes.speechDurationMs, 0);
   assert.ok(Math.abs(silenceRes.peak - 0.0005) < 1e-6);
+});
+
+test('adaptive speech peak threshold adapts above ambient room noise floor for pre-flight detection', () => {
+  const preRoll = [
+    new Float32Array(128).fill(0.010),
+    new Float32Array(128).fill(0.011),
+    new Float32Array(128).fill(0.012),
+    new Float32Array(128).fill(0.045), // early speech spike in pre-roll should not skew p25 floor
+  ];
+  const floor = estimateAmbientPeakFloor(preRoll);
+  assert.ok(floor >= 0.0099 && floor <= 0.012, `Expected ~0.010 floor, got ${floor}`);
+  const threshold = computeAdaptiveSpeechPeakThreshold(floor);
+  assert.ok(threshold > 0.018 && threshold < 0.028, `Expected ~0.021-0.024 threshold, got ${threshold}`);
+  // Quiet studio floor clamps at 0.014
+  assert.equal(computeAdaptiveSpeechPeakThreshold(0.001), 0.014);
 });

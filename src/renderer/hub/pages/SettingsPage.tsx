@@ -21,6 +21,7 @@ import type {
   AppSettings,
   AudioDeviceOption,
   HexCleanupStatus,
+  QwenCorrectorStatus,
   DockPosition,
   LinuxPasteBackend,
   MicProfile,
@@ -160,6 +161,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const [lowercaseAppInput, setLowercaseAppInput] = useState('');
   const [hexStatus, setHexStatus] = useState<HexCleanupStatus | null>(null);
   const [hexConnectionError, setHexConnectionError] = useState('');
+  const [qwenStatus, setQwenStatus] = useState<QwenCorrectorStatus | null>(null);
+  const [qwenConnectionError, setQwenConnectionError] = useState('');
 
   const [omarchyBusy, setOmarchyBusy] = useState(false);
   const [showLuaSnippet, setShowLuaSnippet] = useState(false);
@@ -186,24 +189,42 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     : !settings.neuralCleanupEnabled ? 'Off'
     : { idle: 'Installed', starting: 'Starting', ready: 'Ready', unhealthy: 'Worker unavailable' }[hexStatus.worker];
 
+  const qwenBadge = !qwenStatus ? (qwenConnectionError ? 'Unavailable' : 'Checking')
+    : !qwenStatus.runtimePresent ? 'llama-server missing'
+    : !qwenStatus.modelPresent ? 'Model missing'
+    : !settings.qwenCorrectorEnabled ? 'Off'
+    : { idle: 'Installed', starting: 'Starting', ready: 'Ready', unhealthy: 'Unavailable' }[qwenStatus.worker];
+
   useEffect(() => {
     const hub = window.wisperHub;
     if (activeTab !== 'cleanup' || !hub) return;
     let active = true;
-    let receivedEvent = false;
+    let receivedHex = false;
+    let receivedQwen = false;
     setHexConnectionError('');
-    const unsubscribe = hub.onHexCleanupStatus((status) => {
-      receivedEvent = true;
+    setQwenConnectionError('');
+    const unsubHex = hub.onHexCleanupStatus((status) => {
+      receivedHex = true;
       setHexStatus(status);
     });
+    const unsubQwen = hub.onQwenCorrectorStatus((status) => {
+      receivedQwen = true;
+      setQwenStatus(status);
+    });
     void hub.getHexCleanupStatus().then((status) => {
-      if (active && !receivedEvent) setHexStatus(status);
+      if (active && !receivedHex) setHexStatus(status);
     }).catch(() => {
-      if (active && !receivedEvent) setHexConnectionError('Could not check the cleanup worker.');
+      if (active && !receivedHex) setHexConnectionError('Could not check the cleanup worker.');
+    });
+    void hub.getQwenCorrectorStatus().then((status) => {
+      if (active && !receivedQwen) setQwenStatus(status);
+    }).catch(() => {
+      if (active && !receivedQwen) setQwenConnectionError('Could not check the Qwen3.5 2B corrector.');
     });
     return () => {
       active = false;
-      unsubscribe();
+      unsubHex();
+      unsubQwen();
     };
   }, [activeTab]);
 
@@ -1275,6 +1296,44 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               )}
             </div>
           )}
+        </section>
+      )}
+
+      {activeTab === 'cleanup' && (
+        <section className="settings-group" aria-label="Qwen3.5 2B ASR Corrector">
+          <div className="settings-group-header">
+            <span>Qwen3.5 2B ASR Corrector</span>
+            <span role="status" className={qwenBadge === 'Ready' ? 'chip success' : 'chip'}>
+              {qwenBadge}
+            </span>
+          </div>
+
+          <div className="setting-row">
+            <div className="setting-info">
+              <label className="setting-label" htmlFor="qwen-corrector-enabled">
+                Surgical English ASR Correction (Original Qwen3.5-2B)
+              </label>
+              <div className="setting-desc" id="qwen-corrector-description">
+                Optional local pass using original Qwen3.5-2B-Q4_K_M in non-thinking mode via loopback llama-server.
+                Preserves wording, names, numbers, questions, and code; skips verbatim and snippets.
+                {qwenStatus?.runtimePresent === false && ' Local llama-server binary not found.'}
+                {qwenStatus?.runtimePresent !== false && qwenStatus?.modelPresent === false && ' Original Qwen3.5-2B-Q4_K_M.gguf not found in models/qwen35-corrector.'}
+                {qwenStatus?.worker === 'ready' && qwenStatus.activeDeviceName && ` Running on ${qwenStatus.activeDeviceName}.`}
+                {qwenStatus?.worker === 'unhealthy' && ' Falling back to standard cleanup until available.'}
+                {qwenConnectionError && ` ${qwenConnectionError}`}
+              </div>
+            </div>
+            <label className="switch">
+              <input
+                id="qwen-corrector-enabled"
+                type="checkbox"
+                checked={settings.qwenCorrectorEnabled}
+                aria-describedby="qwen-corrector-description"
+                onChange={(e) => void onUpdateSettings({ qwenCorrectorEnabled: e.target.checked })}
+              />
+              <span className="switch-track" />
+            </label>
+          </div>
         </section>
       )}
 

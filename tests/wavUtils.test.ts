@@ -37,6 +37,7 @@ const {
   applyHighPassWav,
   applySpeechEqWav,
   preprocessSpeechWav,
+  preprocessWavForAsr,
   computeAdaptiveRmsThreshold,
   QUIET_SILENCE_RMS_THRESHOLD,
   NOISY_SILENCE_RMS_THRESHOLD,
@@ -49,6 +50,10 @@ const {
   cleanRumbleOutput,
   joinChunkTranscripts,
 } = await import('../src/main/asr/llamaServerBackend');
+const {
+  parseCrispDiagnosticsDevices,
+  resolveCrispGpuCliArgs,
+} = await import('../src/main/asr/crispAsrBackend');
 const { SoundResolver } = await import('../src/main/sounds/soundResolver');
 
 function makeSineSamples(
@@ -449,4 +454,70 @@ test('applyHighPassFilter and preprocessSpeechWav attenuate bass rumble, boost c
   // applyHighPassWav preserves sampleRate and header cleanly
   const hpWav = applyHighPassWav(lowTone);
   assert.equal(decodeMonoWavSamples(hpWav).sampleRate, sr);
+});
+
+test('preprocessWavForAsr matches multi-pass speech preprocessing and rejects silence', () => {
+  const sr = 16000;
+  const silent = encodePcm16MonoWav(new Int16Array(sr), sr);
+  const silentRes = preprocessWavForAsr(silent, { micProfile: 'quiet' });
+  assert.equal(silentRes.hasSpeech, false);
+  assert.equal(silentRes.chunks.length, 0);
+
+  // Build 1s silence + 0.6s speech + 2.0s pause + 0.6s speech + 1s silence
+  const lead = new Int16Array(sr);
+  const s1 = makeSineSamples(sr, 0.6, 440, 6000);
+  const pause = new Int16Array(sr * 2);
+  const s2 = makeSineSamples(sr, 0.6, 520, 6000);
+  const tail = new Int16Array(sr);
+  const combined = new Int16Array(lead.length + s1.length + pause.length + s2.length + tail.length);
+  let off = 0;
+  for (const part of [lead, s1, pause, s2, tail]) {
+    combined.set(part, off);
+    off += part.length;
+  }
+  const rawWav = encodePcm16MonoWav(combined, sr);
+  const fast = preprocessWavForAsr(rawWav, { micProfile: 'quiet' });
+  assert.equal(fast.hasSpeech, true);
+  assert.equal(fast.chunks.length, 1);
+
+  const decoded = decodeMonoWavSamples(fast.chunks[0]);
+  const durSec = decoded.samples.length / sr;
+  assert.ok(durSec >= 1.5 && durSec <= 2.1, `Expected compacted duration ~1.74s, got ${durSec}s`);
+});
+
+test('pickBestGpuDevice prefers CUDA over Vulkan and parseCrispDiagnosticsDevices selects RTX over iGPU', () => {
+  const llamaSample = [
+    '  Vulkan0: Intel(R) Graphics',
+    '  Vulkan1: NVIDIA GeForce RTX 4050 Laptop GPU',
+    '  CUDA0: NVIDIA GeForce RTX 4050 Laptop GPU',
+    '  CPU: Intel Core 7',
+  ].join('\n');
+  assert.equal(pickBestGpuDevice(parseDeviceListOutput(llamaSample), 'auto')?.id, 'CUDA0');
+
+  const crispVkDiag = [
+    '  registered devices : 3',
+    '    [0] igpu   name=Vulkan0 desc=Intel(R) Graphics mem=7337/7993 MiB id=?',
+    '    [1] gpu    name=Vulkan1 desc=NVIDIA GeForce RTX 4050 Laptop GPU mem=5152/5920 MiB id=0000:01:00.0',
+    '    [2] cpu    name=CPU desc=Intel(R) Core(TM) 7 240H mem=2557/15987 MiB id=?',
+  ].join('\n');
+  const vkDevices = parseCrispDiagnosticsDevices(crispVkDiag);
+  const bestVk = pickBestGpuDevice(vkDevices, 'auto');
+  assert.equal(bestVk?.id, 'Vulkan1');
+  assert.deepEqual(resolveCrispGpuCliArgs(bestVk), {
+    cliArgs: ['--gpu-backend', 'vulkan', '-dev', '1'],
+    useGpuEnv: true,
+  });
+
+  const crispCudaDiag = [
+    '  registered devices : 2',
+    '    [0] gpu    name=CUDA0 desc=NVIDIA GeForce RTX 4050 Laptop GPU mem=5080/6140 MiB id=0000:01:00.0',
+    '    [1] cpu    name=CPU desc=Intel(R) Core(TM) 7 240H mem=2021/15987 MiB id=?',
+  ].join('\n');
+  const cudaDevices = parseCrispDiagnosticsDevices(crispCudaDiag);
+  const bestCuda = pickBestGpuDevice(cudaDevices, 'auto');
+  assert.equal(bestCuda?.id, 'CUDA0');
+  assert.deepEqual(resolveCrispGpuCliArgs(bestCuda), {
+    cliArgs: ['--gpu-backend', 'cuda', '-dev', '0'],
+    useGpuEnv: true,
+  });
 });

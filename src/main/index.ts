@@ -18,6 +18,7 @@ import type { AsrBackend, AsrStartOptions, TranscribeRequest, TranscribeResult }
 import { registerIpcHandlers } from './ipcHandlers';
 import { HexCleanupModelManager } from './pipeline/hexCleanupModelManager';
 import { HexCleanupRunner } from './pipeline/hexCleanupRunner';
+import { QwenCorrectorRunner } from './pipeline/qwenCorrector';
 import { createPlatformBridge } from './platform';
 import { applyOmarchySetup } from './platform/omarchy';
 import type { PlatformBridge } from './platform/types';
@@ -321,6 +322,21 @@ async function bootstrap(): Promise<void> {
     return file && modelDir ? { file, args: ['--model-dir', modelDir] } : null;
   }, publishHexCleanupStatus);
 
+  const publishQwenCorrectorStatus = (status: ReturnType<QwenCorrectorRunner['getStatus']>) => {
+    if (hubWindow && !hubWindow.isDestroyed() && !hubWindow.webContents.isDestroyed()) {
+      hubWindow.webContents.send(IPC.EVENT_QWEN_CORRECTOR_STATUS, status);
+    }
+  };
+  const qwenCorrectorRunner = new QwenCorrectorRunner({
+    onStatusChange: publishQwenCorrectorStatus,
+    getInitialVocabulary: () =>
+      db!
+        .listDictionary()
+        .filter((entry) => entry.enabled)
+        .map((entry) => entry.replacement?.trim() || entry.phrase.trim())
+        .filter(Boolean),
+  });
+
   const bundledSoundsDir = path.join(rootDir, 'assets', 'sounds');
   const soundResolver = new SoundResolver(bundledSoundsDir, initialSettings.customSoundDir);
   const iconsDir = path.join(rootDir, 'assets', 'icons');
@@ -359,6 +375,7 @@ async function bootstrap(): Promise<void> {
   stateMachine = new DictationStateMachine({
     getSettings: () => db!.getSettings(),
     neuralCleanup: (request) => hexCleanupRunner.cleanup(request),
+    qwenCorrector: (request) => qwenCorrectorRunner.correct(request),
     platform,
     asr: asrProxy,
     db,
@@ -426,6 +443,8 @@ async function bootstrap(): Promise<void> {
     stateMachine,
     hexCleanupRunner,
     getHexCleanupStatus,
+    qwenCorrectorRunner,
+    getQwenCorrectorStatus: () => qwenCorrectorRunner.getStatus(),
     downloadHexCleanupModel: async () => {
       if (hexCleanupModel.getBinary()) {
         await hexCleanupModel.download(publishHexCleanupStatus);
@@ -549,6 +568,7 @@ async function bootstrap(): Promise<void> {
       platform?.stop() ?? Promise.resolve(),
       asrProxy?.stop() ?? Promise.resolve(),
       hexCleanupRunner.stop(),
+      qwenCorrectorRunner.stop(),
     ]);
     try {
       activateServer?.close();
@@ -645,9 +665,12 @@ async function bootstrap(): Promise<void> {
     console.error('[Main] PlatformBridge start error:', err);
   }
 
-  // Start local GPU ASR server and Hex cleanup worker cleanly in background after Hub is visible.
+  // Start local GPU ASR server and optional cleanup workers cleanly in background after Hub is visible.
   if (db.getSettings().neuralCleanupEnabled) {
     void hexCleanupRunner.startIfReady();
+  }
+  if (db.getSettings().qwenCorrectorEnabled) {
+    void qwenCorrectorRunner.startIfReady(initialSettings.gpuDeviceId);
   }
   const asrStartPromise = asrProxy
     .start({

@@ -28,11 +28,17 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+const commandExistsCache = new Map<string, boolean>();
+
 async function commandExists(cmd: string): Promise<boolean> {
+  const cached = commandExistsCache.get(cmd);
+  if (cached !== undefined) return cached;
   try {
     await execFileAsync('which', [cmd], { timeout: 1500 });
+    commandExistsCache.set(cmd, true);
     return true;
   } catch {
+    commandExistsCache.set(cmd, false);
     return false;
   }
 }
@@ -138,6 +144,7 @@ export class LinuxBridge implements PlatformBridge {
   private pausedLinuxMedia = false;
   private restoreTimer: ReturnType<typeof setTimeout> | null = null;
   private registeredShortcuts = false;
+  private cachedAutoPasteBackend: Exclude<LinuxPasteBackend, 'auto'> | null | undefined = undefined;
 
   async start(handlers: PlatformEventHandlers, shortcuts: ShortcutsConfig): Promise<void> {
     this.handlers = handlers;
@@ -493,26 +500,26 @@ export class LinuxBridge implements PlatformBridge {
     if (requested !== 'auto') {
       return requested;
     }
+    if (this.cachedAutoPasteBackend !== undefined) {
+      return this.cachedAutoPasteBackend;
+    }
 
+    let resolved: Exclude<LinuxPasteBackend, 'auto'> | null = null;
     if (isHyprlandSession() && (await commandExists('hyprctl'))) {
-      return 'hyprctl';
+      resolved = 'hyprctl';
+    } else if (isWaylandSession() && (await commandExists('wtype'))) {
+      resolved = 'wtype';
+    } else if (await commandExists('ydotool')) {
+      resolved = 'ydotool';
+    } else if (!isWaylandSession() && (await commandExists('xdotool'))) {
+      resolved = 'xdotool';
+    } else if (await commandExists('wtype')) {
+      resolved = 'wtype';
+    } else if (await commandExists('xdotool')) {
+      resolved = 'xdotool';
     }
-    if (isWaylandSession() && (await commandExists('wtype'))) {
-      return 'wtype';
-    }
-    if (await commandExists('ydotool')) {
-      return 'ydotool';
-    }
-    if (!isWaylandSession() && (await commandExists('xdotool'))) {
-      return 'xdotool';
-    }
-    if (await commandExists('wtype')) {
-      return 'wtype';
-    }
-    if (await commandExists('xdotool')) {
-      return 'xdotool';
-    }
-    return null;
+    this.cachedAutoPasteBackend = resolved;
+    return resolved;
   }
 
   private async triggerPasteShortcut(
@@ -635,16 +642,18 @@ export class LinuxBridge implements PlatformBridge {
       this.restoreTimer = null;
     }
 
-    const savedClipboard = options.restoreClipboard ? await this.snapshotTextClipboard() : null;
+    const [savedClipboard, backend] = await Promise.all([
+      options.restoreClipboard ? this.snapshotTextClipboard() : Promise.resolve(null),
+      this.resolvePasteBackend(options.linuxPasteBackend ?? 'auto'),
+    ]);
 
     const copied = await this.copyText(options.text);
     if (!copied.ok) {
       return copied;
     }
 
-    await delay(35);
+    await delay(15);
 
-    const backend = await this.resolvePasteBackend(options.linuxPasteBackend ?? 'auto');
     const pasted = backend ? await this.triggerPasteShortcut(backend, options) : false;
 
     if (!pasted) {
