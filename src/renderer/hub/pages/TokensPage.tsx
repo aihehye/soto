@@ -57,7 +57,7 @@ export const TokensPage: React.FC = () => {
 
   const loadTokenStats = useCallback(async () => {
     try {
-      const next = await window.wisperHub?.getTokenStats();
+      const next = await window.sotoHub?.getTokenStats();
       if (next) setStats(next);
     } catch {
       // Ignore transient IPC errors
@@ -68,7 +68,7 @@ export const TokensPage: React.FC = () => {
 
   useEffect(() => {
     void loadTokenStats();
-    const unsub = window.wisperHub?.onHistoryAdded(() => {
+    const unsub = window.sotoHub?.onHistoryAdded(() => {
       void loadTokenStats();
     });
     return () => unsub?.();

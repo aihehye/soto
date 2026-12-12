@@ -2,7 +2,7 @@
 
 ## Hex cleanup runtime
 
-The Wisper Flow sidecar includes the tokenizer, ONNX runner, decoder, renderer,
+The Soto sidecar includes the tokenizer, ONNX runner, decoder, renderer,
 safety guards, deterministic formatting, and applicable tests from Hex v3.7.0
 (commit 741c789db9829fbb236165d62dd15eb4e268049c). Hex is published by Anomaly
 (`anomalyco/hex`). The sidecar adapts the loader and app boundary for an

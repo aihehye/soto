@@ -175,7 +175,7 @@ function formatModelStateLabel(status: ModelStatus | null): string {
     case 'error':
       return 'Error';
     default:
-      return 'Idle';
+      return status.modelPresent && status.runtimePresent ? 'Standby' : 'Idle';
   }
 }
 
@@ -197,7 +197,7 @@ export const HubApp: React.FC = () => {
 
   const refreshStats = useCallback(async () => {
     try {
-      const next = await window.wisperHub?.getStats();
+      const next = await window.sotoHub?.getStats();
       if (next) setStats(next);
     } catch {}
   }, []);
@@ -205,7 +205,7 @@ export const HubApp: React.FC = () => {
   const syncDevices = useCallback(async () => {
     const devices = await enumerateAudioInputs();
     try {
-      await window.wisperHub?.setAudioDevices(devices);
+      await window.sotoHub?.setAudioDevices(devices);
     } catch {}
   }, []);
 
@@ -215,10 +215,10 @@ export const HubApp: React.FC = () => {
     void (async () => {
       try {
         const [s, m, o, st] = await Promise.all([
-          window.wisperHub?.getSettings(),
-          window.wisperHub?.getModelStatus(),
-          window.wisperHub?.getOmarchyStatus(),
-          window.wisperHub?.getStats(),
+          window.sotoHub?.getSettings(),
+          window.sotoHub?.getModelStatus(),
+          window.sotoHub?.getOmarchyStatus(),
+          window.sotoHub?.getStats(),
         ]);
         if (!mounted) return;
         if (s) setSettings(s);
@@ -237,19 +237,19 @@ export const HubApp: React.FC = () => {
     };
     navigator.mediaDevices?.addEventListener?.('devicechange', onDevChange);
 
-    const unsubSettings = window.wisperHub?.onSettingsChanged((next) => {
+    const unsubSettings = window.sotoHub?.onSettingsChanged((next) => {
       if (mounted && next) setSettings(next);
     });
-    const unsubModel = window.wisperHub?.onModelStatus((next) => {
+    const unsubModel = window.sotoHub?.onModelStatus((next) => {
       if (mounted && next) setModelStatus(next);
     });
-    const unsubPalette = window.wisperHub?.onOmarchyPalette((next) => {
+    const unsubPalette = window.sotoHub?.onOmarchyPalette((next) => {
       if (mounted) setPalette(next);
     });
-    const unsubHistory = window.wisperHub?.onHistoryAdded(() => {
+    const unsubHistory = window.sotoHub?.onHistoryAdded(() => {
       if (mounted) void refreshStats();
     });
-    const unsubNav = window.wisperHub?.onNavigate((target) => {
+    const unsubNav = window.sotoHub?.onNavigate((target) => {
       if (!mounted || !target) return;
       if (typeof target === 'string') {
         setPage(target);
@@ -258,7 +258,7 @@ export const HubApp: React.FC = () => {
         if (target.settingsTab) setSettingsTab(target.settingsTab);
       }
     });
-    const unsubSound = window.wisperHub?.onPlaySound(({ slot, dataUrl }) => {
+    const unsubSound = window.sotoHub?.onPlaySound(({ slot, dataUrl }) => {
       void audioPlayer.play(slot, dataUrl);
     });
 
@@ -287,7 +287,7 @@ export const HubApp: React.FC = () => {
   const updateSettings = useCallback(async (patch: Partial<AppSettings>) => {
     setSettings((prev) => ({ ...prev, ...patch }));
     try {
-      const updated = await window.wisperHub?.updateSettings(patch);
+      const updated = await window.sotoHub?.updateSettings(patch);
       if (updated) setSettings(updated);
     } catch {}
   }, []);
@@ -296,7 +296,7 @@ export const HubApp: React.FC = () => {
     (e: React.MouseEvent) => {
       e.stopPropagation();
       if (modelStatus?.state === 'missing') {
-        void window.wisperHub?.downloadModel().catch(() => {});
+        void window.sotoHub?.downloadModel().catch(() => {});
       } else {
         setPage('settings');
         setSettingsTab('model');

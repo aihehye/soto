@@ -2,10 +2,10 @@
 Name=Soto
 GenericName=Local Voice Dictation
 Comment=100% local voice-to-text dictation powered by Rumble-2-Flash on GPU
-Exec=/usr/bin/wisper-flow %U
-Icon=wisper-flow
+Exec=/usr/bin/soto %U
+Icon=soto
 Terminal=false
 Type=Application
 Categories=Utility;AudioVideo;Accessibility;
-StartupWMClass=wisper-flow
+StartupWMClass=soto
 Keywords=voice;dictation;speech;whisper;asr;omarchy;

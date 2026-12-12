@@ -1133,7 +1133,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "wisper-hex-cleanup"
+name = "soto-hex-cleanup"
 version = "0.1.0"
 dependencies = [
  "regex",

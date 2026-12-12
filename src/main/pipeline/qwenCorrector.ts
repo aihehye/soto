@@ -3,7 +3,7 @@ import { promisify } from 'node:util';
 // @ts-ignore Node --experimental-strip-types requires explicit .ts extension
 import { ARTIFACTS_META, getLlamaServerBinaryPath, getQwenCorrectorModelPath } from '../asr/modelManager.ts';
 // @ts-ignore Node --experimental-strip-types requires explicit .ts extension
-import { findFreePort, killProcessTree, parseDeviceListOutput, pickBestGpuDevice, withLinuxBinaryLibPath } from '../asr/llamaServerBackend.ts';
+import { findFreePort, killProcessTree, parseDeviceListOutput, pickBestGpuDevice, withGpuRuntimeEnv } from '../asr/llamaServerBackend.ts';
 // @ts-ignore Node --experimental-strip-types requires explicit .ts extension
 import { isHexCleanupEnglish } from './hexCleanupRunner.ts';
 import type { QwenCorrectorStatus, QwenCorrectorWorkerState } from '../../shared/types';
@@ -11,7 +11,7 @@ import type { QwenCorrectorStatus, QwenCorrectorWorkerState } from '../../shared
 const execFileAsync = promisify(execFile);
 
 export const DEFAULT_QWEN_CORRECTOR_TIMEOUT_MS = 2500;
-const HEALTH_POLL_INTERVAL_MS = 250;
+const HEALTH_POLL_INTERVAL_MS = 50;
 const STARTUP_TIMEOUT_MS = 60_000;
 
 export interface QwenCorrectorRequest {
@@ -364,7 +364,7 @@ export function validateQwenCorrectionOutput(
         retained++;
         continue;
       }
-      // Allow surgical fixes (e.g., "whisper" -> "wisper", "pie"+"test" -> "pytest") where a similar or containing token exists.
+      // Allow surgical fixes (e.g., "sooto" -> "Soto", "pie"+"test" -> "pytest") where a similar or containing token exists.
       const hasCloseMatch = outWords.some(
         (ow) =>
           (w.length >= 3 && (ow.includes(w) || w.includes(ow))) ||
@@ -399,6 +399,12 @@ export class QwenCorrectorRunner {
   private retryAfter = 0;
   private failures = 0;
   private lastGpuDeviceId = 'auto';
+  private cachedDevice: {
+    key: string;
+    activeDeviceId: string;
+    activeDeviceName: string;
+    chosenDeviceId: string | null;
+  } | null = null;
   private activeRequestAborts = new Set<AbortController>();
   private status: QwenCorrectorStatus;
 
@@ -506,27 +512,40 @@ export class QwenCorrectorRunner {
     this.isStopping = false;
     this.setWorkerState('starting', undefined);
 
+    const deviceCacheKey = `${binaryPath}::${gpuDeviceId || 'auto'}`;
     let activeDeviceId = gpuDeviceId || 'auto';
     let activeDeviceName = 'Default Device';
     let chosenDeviceId: string | null = null;
-    try {
-      const { stdout, stderr } = await execFileAsync(binaryPath, ['--list-devices'], {
-        encoding: 'utf8',
-        timeout: 10_000,
-        windowsHide: true,
-        env: withLinuxBinaryLibPath(binaryPath),
-      });
-      const devices = parseDeviceListOutput(`${stdout ?? ''}\n${stderr ?? ''}`);
-      const chosen = pickBestGpuDevice(devices, gpuDeviceId);
-      if (chosen) {
-        activeDeviceId = chosen.id;
-        activeDeviceName = chosen.description;
-        if (chosen.id !== 'auto') {
-          chosenDeviceId = chosen.id;
+    if (this.cachedDevice && this.cachedDevice.key === deviceCacheKey) {
+      activeDeviceId = this.cachedDevice.activeDeviceId;
+      activeDeviceName = this.cachedDevice.activeDeviceName;
+      chosenDeviceId = this.cachedDevice.chosenDeviceId;
+    } else {
+      try {
+        const { stdout, stderr } = await execFileAsync(binaryPath, ['--list-devices'], {
+          encoding: 'utf8',
+          timeout: 10_000,
+          windowsHide: true,
+          env: withGpuRuntimeEnv(binaryPath),
+        });
+        const devices = parseDeviceListOutput(`${stdout ?? ''}\n${stderr ?? ''}`);
+        const chosen = pickBestGpuDevice(devices, gpuDeviceId);
+        if (chosen) {
+          activeDeviceId = chosen.id;
+          activeDeviceName = chosen.description;
+          if (chosen.id !== 'auto') {
+            chosenDeviceId = chosen.id;
+          }
+          this.cachedDevice = {
+            key: deviceCacheKey,
+            activeDeviceId,
+            activeDeviceName,
+            chosenDeviceId,
+          };
         }
+      } catch {
+        // Fall back to default device
       }
-    } catch {
-      // Fall back to default device
     }
 
     if (generation !== this.stopGeneration) {
@@ -560,16 +579,22 @@ export class QwenCorrectorRunner {
       '--no-webui',
       '-c',
       '1024',
+      '-b',
+      '512',
+      '-ub',
+      '256',
+      '-t',
+      '2',
       '--parallel',
       '1',
       '--reasoning-budget',
       '0',
       '-fa',
       'on',
-      '--swa-full',
       '--no-cache-idle-slots',
       '--cache-ram',
       '0',
+      '--no-warmup',
       '--spec-type',
       'ngram-simple',
       '--spec-ngram-simple-size-n',
@@ -589,7 +614,7 @@ export class QwenCorrectorRunner {
       proc = spawn(binaryPath, args, {
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
-        env: withLinuxBinaryLibPath(binaryPath),
+        env: withGpuRuntimeEnv(binaryPath),
       });
     } catch (err) {
       this.backOff(err instanceof Error ? err.message : 'Failed to spawn llama-server');
@@ -627,14 +652,13 @@ export class QwenCorrectorRunner {
         await killProcessTree(proc);
         return false;
       }
-      await this.warmPrefix(baseUrl, this.getInitialVocabulary?.() ?? []);
-      if (generation !== this.stopGeneration) {
-        await killProcessTree(proc);
-        return false;
-      }
       this.failures = 0;
       this.retryAfter = 0;
       this.setWorkerState('ready', undefined);
+      // Pre-warm KV prefix asynchronously only if no real request is already queued.
+      if (this.activeRequestAborts.size === 0) {
+        void this.warmPrefix(baseUrl, this.getInitialVocabulary?.() ?? []);
+      }
       return true;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -756,19 +780,43 @@ export class QwenCorrectorRunner {
       return request.text;
     }
 
+    const timeoutMs = request.timeoutMs ?? this.defaultTimeoutMs;
+    const deadlineAt = Date.now() + timeoutMs;
+
+    if ((this.status.worker !== 'ready' || !this.baseUrl) && !this.baseUrlOverride) {
+      const startPromise = this.startIfReady(this.lastGpuDeviceId);
+      const waitBudget = Math.max(0, deadlineAt - Date.now());
+      if (waitBudget > 0) {
+        const booted = await new Promise<boolean>((resolve) => {
+          let settled = false;
+          const finish = (ok: boolean) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            request.signal?.removeEventListener('abort', onAbort);
+            resolve(ok);
+          };
+          const onAbort = () => finish(false);
+          const timer = setTimeout(() => finish(false), waitBudget);
+          request.signal?.addEventListener('abort', onAbort, { once: true });
+          startPromise.then(finish, () => finish(false));
+        });
+        if (!booted || request.signal?.aborted) {
+          return request.text;
+        }
+      }
+    }
+
     const baseUrl = this.baseUrl;
     if (this.status.worker !== 'ready' || !baseUrl) {
-      if (!this.baseUrlOverride) {
-        void this.startIfReady(this.lastGpuDeviceId);
-      }
       return request.text;
     }
 
-    const timeoutMs = request.timeoutMs ?? this.defaultTimeoutMs;
+    const remainingTimeoutMs = Math.max(250, deadlineAt - Date.now());
     const localAbort = new AbortController();
     this.activeRequestAborts.add(localAbort);
 
-    const signals: AbortSignal[] = [localAbort.signal, AbortSignal.timeout(timeoutMs)];
+    const signals: AbortSignal[] = [localAbort.signal, AbortSignal.timeout(remainingTimeoutMs)];
     if (request.signal) {
       signals.push(request.signal);
     }

@@ -12,12 +12,12 @@ describe('extractCorrectionCandidates', () => {
     assert.deepEqual(res, [{ phrase: 'antigravity', replacement: 'Antigravity' }]);
   });
 
-  it('detects a two-word phrase correction like whisper flow -> Wisper Flow', () => {
+  it('detects a two-word phrase correction like soto app -> Soto App', () => {
     const res = extractCorrectionCandidates(
-      'Please open whisper flow right now',
-      'Please open Wisper Flow right now'
+      'Please open soto app right now',
+      'Please open Soto App right now'
     );
-    assert.deepEqual(res, [{ phrase: 'whisper flow', replacement: 'Wisper Flow' }]);
+    assert.deepEqual(res, [{ phrase: 'soto app', replacement: 'Soto App' }]);
   });
 
   it('detects up to three consecutive changed words', () => {
@@ -34,14 +34,14 @@ describe('extractCorrectionCandidates', () => {
       [{ phrase: 'kuber netes', replacement: 'Kubernetes' }]
     );
     assert.deepEqual(
-      extractCorrectionCandidates('Open wisperflow settings', 'Open Wisper Flow settings'),
-      [{ phrase: 'wisperflow', replacement: 'Wisper Flow' }]
+      extractCorrectionCandidates('Open sotoapp settings', 'Open Soto App settings'),
+      [{ phrase: 'sotoapp', replacement: 'Soto App' }]
     );
   });
 
   it('handles short 1-3 word pastes edited in place', () => {
-    assert.deepEqual(extractCorrectionCandidates('whisper flow', 'Wisper Flow'), [
-      { phrase: 'whisper flow', replacement: 'Wisper Flow' },
+    assert.deepEqual(extractCorrectionCandidates('soto app', 'Soto App'), [
+      { phrase: 'soto app', replacement: 'Soto App' },
     ]);
     assert.deepEqual(extractCorrectionCandidates('kuber netes', 'Kubernetes'), [
       { phrase: 'kuber netes', replacement: 'Kubernetes' },
@@ -117,7 +117,7 @@ describe('extractCorrectionCandidates', () => {
     assert.equal(isUiPlaceholderNoise('Type a message...'), true);
     assert.equal(isUiPlaceholderNoise('Ask anything'), true);
     assert.equal(isSingleCharPrefixAccident('For', 'tFor'), true);
-    assert.equal(isSingleCharPrefixAccident('whisper', 'Wisper'), false);
+    assert.equal(isSingleCharPrefixAccident('white', 'Wite'), false);
 
     assert.deepEqual(extractCorrectionCandidates('Hello world', 'Message input'), []);
     assert.deepEqual(extractCorrectionCandidates('Hello world', 'Type a message'), []);
@@ -150,15 +150,15 @@ describe('scheduleCorrectionWatch', () => {
 
     scheduleCorrectionWatch(
       {
-        pastedText: 'I use whisper flow daily',
+        pastedText: 'I use soto app daily',
         targetAppName: 'code.exe',
         pollDelaysMs: [15, 35, 55, 80],
         readFocusedText: async () => {
           pollCount++;
           if (pollCount === 1) {
-            return { ok: true, text: 'I use whisper flow daily', processName: 'code.exe' };
+            return { ok: true, text: 'I use soto app daily', processName: 'code.exe' };
           }
-          return { ok: true, text: 'I use Wisper Flow daily', processName: 'code.exe' };
+          return { ok: true, text: 'I use Soto App daily', processName: 'code.exe' };
         },
       },
       (c) => emitted.push(c)
@@ -167,7 +167,7 @@ describe('scheduleCorrectionWatch', () => {
     await new Promise((r) => setTimeout(r, 120));
     assert.equal(pollCount, 3);
     assert.deepEqual(emitted, [
-      { phrase: 'whisper flow', replacement: 'Wisper Flow', appName: 'code.exe' },
+      { phrase: 'soto app', replacement: 'Soto App', appName: 'code.exe' },
     ]);
   });
 
@@ -175,15 +175,15 @@ describe('scheduleCorrectionWatch', () => {
     let pollCount = 0;
     const emitted: Array<{ phrase: string; replacement: string; appName: string }> = [];
     const snapshots = [
-      'I use whisper flow daily',
-      'I use Wis daily',
-      'I use Wisper Flow daily',
-      'I use Wisper Flow daily',
+      'I use soto app daily',
+      'I use Sot daily',
+      'I use Soto App daily',
+      'I use Soto App daily',
     ];
 
     scheduleCorrectionWatch(
       {
-        pastedText: 'I use whisper flow daily',
+        pastedText: 'I use soto app daily',
         targetAppName: 'code.exe',
         pollDelaysMs: [10, 30, 50, 70, 95],
         readFocusedText: async () => {
@@ -198,7 +198,7 @@ describe('scheduleCorrectionWatch', () => {
     await new Promise((r) => setTimeout(r, 130));
     assert.equal(pollCount, 4);
     assert.deepEqual(emitted, [
-      { phrase: 'whisper flow', replacement: 'Wisper Flow', appName: 'code.exe' },
+      { phrase: 'soto app', replacement: 'Soto App', appName: 'code.exe' },
     ]);
   });
 

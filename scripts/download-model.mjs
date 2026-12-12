@@ -256,17 +256,10 @@ async function main() {
     const crispBinName = isWin ? 'crispasr.exe' : 'crispasr';
     const crispCheck = path.join(ARTIFACTS.crispAsr.destDir, crispBinName);
     if (!fs.existsSync(crispCheck)) {
-      const crispPkg = isWin
-        ? (cuda && cuda.major >= 13
-            ? ARTIFACTS.crispAsr.winCuda13
-            : cuda && (cuda.major > 12 || (cuda.major === 12 && cuda.minor >= 6))
-              ? ARTIFACTS.crispAsr.winCuda126
-              : ARTIFACTS.crispAsr.winVulkan)
-        : (cuda && cuda.major >= 13
-            ? ARTIFACTS.crispAsr.linuxCuda13
-            : cuda && cuda.major >= 12
-              ? ARTIFACTS.crispAsr.linuxCuda12
-              : ARTIFACTS.crispAsr.linuxVulkan);
+      // Prefer the Vulkan CrispASR build on both Windows and Linux Omarchy:
+      // 10x smaller on disk (~75 MB vs ~755 MB CUDA13), 3.7x lower active RAM,
+      // equal-or-faster on RTX GPUs via NV_coopmat2, and universal across NVIDIA/AMD/Intel.
+      const crispPkg = isWin ? ARTIFACTS.crispAsr.winVulkan : ARTIFACTS.crispAsr.linuxVulkan;
       const crispArchive = path.join(root, 'resources', 'runtime', crispPkg.name);
       await downloadFile(crispPkg.url, crispArchive, crispPkg.name);
       console.log(`[extract] ${crispPkg.name} -> ${ARTIFACTS.crispAsr.destDir}`);

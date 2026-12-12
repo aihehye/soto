@@ -29,6 +29,23 @@ export function withLinuxBinaryLibPath(binPath: string, baseEnv: NodeJS.ProcessE
   };
 }
 
+/**
+ * Configures GPU worker environment for minimal private RAM commit on both
+ * Windows and Linux (Omarchy): enables lazy CUDA kernel/module loading (cuts
+ * ~1-1.5 GB of unused cuBLASLt/fatbinary commit per process with zero latency
+ * or quality cost) and preserves bundled shared-library search paths on Linux.
+ */
+export function withGpuRuntimeEnv(binPath: string, baseEnv: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const envWithLibs = withLinuxBinaryLibPath(binPath, baseEnv);
+  if (envWithLibs.CUDA_MODULE_LOADING) {
+    return envWithLibs;
+  }
+  return {
+    ...envWithLibs,
+    CUDA_MODULE_LOADING: 'LAZY',
+  };
+}
+
 export function parseDeviceListOutput(output: string): GpuDeviceInfo[] {
   const devices: GpuDeviceInfo[] = [];
   const seen = new Set<string>();
@@ -268,6 +285,8 @@ export class LlamaServerBackend implements AsrBackend {
   private baseUrl: string | null = null;
   private isStopping = false;
   private startPromise: Promise<void> | null = null;
+  private lastStartOptions: { gpuDeviceId: string; customBinaryPath?: string } | null = null;
+  private cachedDevicesKey: string | null = null;
   private status: ModelStatus;
 
   constructor(options?: { resourcesDir?: string }) {
@@ -351,6 +370,17 @@ export class LlamaServerBackend implements AsrBackend {
   }
 
   async start(options: { gpuDeviceId: string; customBinaryPath?: string }): Promise<void> {
+    if (
+      this.proc &&
+      this.proc.exitCode === null &&
+      this.baseUrl &&
+      this.status.state === 'ready' &&
+      this.lastStartOptions &&
+      this.lastStartOptions.gpuDeviceId === options.gpuDeviceId &&
+      (this.lastStartOptions.customBinaryPath ?? '') === (options.customBinaryPath ?? '')
+    ) {
+      return;
+    }
     if (this.startPromise) {
       return this.startPromise;
     }
@@ -367,6 +397,7 @@ export class LlamaServerBackend implements AsrBackend {
     gpuDeviceId: string;
     customBinaryPath?: string;
   }): Promise<void> {
+    this.lastStartOptions = { ...options };
     if (this.proc && this.proc.exitCode === null && this.baseUrl) {
       await this.stop();
     }
@@ -394,7 +425,14 @@ export class LlamaServerBackend implements AsrBackend {
       errorMessage: undefined,
     });
 
-    const devices = await this.listDevices(options.customBinaryPath);
+    const cacheKey = options.customBinaryPath?.trim() || '__default__';
+    const devices =
+      this.cachedDevicesKey === cacheKey && this.status.availableDevices.length > 0
+        ? this.status.availableDevices
+        : await this.listDevices(options.customBinaryPath);
+    if (devices.length > 0) {
+      this.cachedDevicesKey = cacheKey;
+    }
     const chosen = pickBestGpuDevice(devices, options.gpuDeviceId);
     const activeDeviceId = chosen?.id ?? (options.gpuDeviceId || 'auto');
     const activeDeviceName = chosen?.description ?? 'Default Device';
@@ -419,9 +457,21 @@ export class LlamaServerBackend implements AsrBackend {
       String(port),
       '--no-webui',
       '-c',
-      '4096',
+      '2048',
+      '-b',
+      '512',
+      '-ub',
+      '256',
+      '-t',
+      '2',
+      '--parallel',
+      '1',
       '-fa',
       'on',
+      '--no-cache-idle-slots',
+      '--cache-ram',
+      '0',
+      '--no-warmup',
     ];
     if (chosen && chosen.id !== 'auto') {
       args.push('--device', chosen.id);
@@ -432,7 +482,7 @@ export class LlamaServerBackend implements AsrBackend {
     const proc = spawn(binPath, args, {
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
-      env: withLinuxBinaryLibPath(binPath),
+      env: withGpuRuntimeEnv(binPath),
     });
 
     proc.stderr?.on('data', (chunk: Buffer | string) => {
@@ -495,7 +545,7 @@ export class LlamaServerBackend implements AsrBackend {
         // Still booting
       }
 
-      await new Promise((r) => setTimeout(r, 250));
+      await new Promise((r) => setTimeout(r, 50));
     }
     throw new Error('Timed out waiting for llama-server /health check');
   }
@@ -547,6 +597,9 @@ export class LlamaServerBackend implements AsrBackend {
   }
 
   async transcribe(req: TranscribeRequest): Promise<TranscribeResult> {
+    if ((this.status.state !== 'ready' || !this.baseUrl) && this.lastStartOptions) {
+      await this.start(this.lastStartOptions);
+    }
     if (this.status.state !== 'ready' || !this.baseUrl) {
       throw new Error(`LlamaServerBackend is not ready (state=${this.status.state})`);
     }

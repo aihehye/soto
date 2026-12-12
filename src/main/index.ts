@@ -26,13 +26,27 @@ import { SoundResolver } from './sounds/soundResolver';
 import { DictationStateMachine } from './stateMachine';
 import { CorpusStore } from './storage/corpusStore';
 import { AppDatabase } from './storage/db';
+import { resolveAndMigrateUserDataDir } from './storage/userDataMigration';
 import { AppTrayController } from './tray';
+import { DEFAULT_WORKER_IDLE_UNLOAD_MS, WorkerIdleController } from './workerLifecycle';
 import { createHubWindow, showAndFocusHub } from './windows/hubWindow';
 import { createHudWindow, type HudWindowController } from './windows/hudWindow';
 
-// Keep the original Electron profile and single-instance lock across the Soto rename.
-app.setPath('userData', path.join(app.getPath('appData'), 'wisper-flow'));
+// Prefer `soto` userData dir, migrating legacy `wisper-flow` atomically or falling back if locked.
+app.setPath('userData', resolveAndMigrateUserDataDir(app.getPath('appData')));
 app.setName('Soto');
+
+// Eliminate Electron's ~120 MB Chromium GPU process + ~80 MiB GPU VRAM overhead.
+// AI inference runs natively on GPU via Vulkan/CUDA subprocesses; HUD & Hub render crisply in software.
+app.disableHardwareAcceleration();
+app.commandLine.appendSwitch('js-flags', '--max-old-space-size=96');
+app.commandLine.appendSwitch(
+  'disable-features',
+  'SpareRendererForSitePerProcess,BackForwardCache,MediaRouter,CalculateNativeWinOcclusion'
+);
+app.commandLine.appendSwitch('disable-background-networking');
+app.commandLine.appendSwitch('disable-component-update');
+app.commandLine.appendSwitch('renderer-process-limit', '2');
 
 const argv = process.argv.slice(1);
 const isSetupOmarchyCli = argv.includes('--setup-omarchy') || argv.includes('setup-omarchy');
@@ -167,8 +181,8 @@ async function runSetupOmarchyAndExit(): Promise<void> {
 
 const ACTIVATE_PIPE_PATH =
   process.platform === 'win32'
-    ? '\\\\.\\pipe\\wisper-flow-local-activate'
-    : path.join(app.getPath('temp'), 'wisper-flow-local-activate.sock');
+    ? '\\\\.\\pipe\\soto-local-activate'
+    : path.join(app.getPath('temp'), 'soto-local-activate.sock');
 
 function notifyPrimaryInstanceToShowHub(): Promise<void> {
   return new Promise((resolve) => {
@@ -208,7 +222,7 @@ if (isSetupOmarchyCli) {
   app.whenReady().then(() => void runSetupOmarchyAndExit());
 } else {
   if (process.platform === 'linux' && typeof (app as unknown as { setDesktopName?: (n: string) => void }).setDesktopName === 'function') {
-    (app as unknown as { setDesktopName: (n: string) => void }).setDesktopName('wisper-flow.desktop');
+    (app as unknown as { setDesktopName: (n: string) => void }).setDesktopName('soto.desktop');
   }
 
   const gotLock = isSmokeBoot ? true : app.requestSingleInstanceLock();
@@ -233,6 +247,12 @@ async function bootstrap(): Promise<void> {
   let isQuitting = false;
   let cleanupStarted = false;
 
+  const sendToHub = (channel: string, payload?: unknown): void => {
+    if (hubWindow && !hubWindow.isDestroyed() && !hubWindow.webContents.isDestroyed()) {
+      hubWindow.webContents.send(channel, payload);
+    }
+  };
+
   const bringHubToFront = (): void => {
     if (!hubWindow || hubWindow.isDestroyed()) {
       if (!isSmokeBoot && db) {
@@ -249,6 +269,9 @@ async function bootstrap(): Promise<void> {
               : path.join(iconsDirNow, 'app.png'),
           startHidden: false,
           isQuitting: () => isQuitting,
+          onClosed: () => {
+            hubWindow = null;
+          },
         });
       }
     }
@@ -264,6 +287,10 @@ async function bootstrap(): Promise<void> {
       }
     }
   };
+
+  app.on('window-all-closed', () => {
+    // Keep Soto alive in the system tray when Hub is closed and destroyed.
+  });
 
   app.on('second-instance', () => {
     bringHubToFront();
@@ -372,10 +399,47 @@ async function bootstrap(): Promise<void> {
     }
   };
 
+  const prewarmWorkers = (): void => {
+    if (isQuitting || !db || !asrProxy) return;
+    const s = db.getSettings();
+    void asrProxy
+      .start({
+        gpuDeviceId: s.gpuDeviceId,
+        customBinaryPath: s.customCrispAsrPath || undefined,
+        verbatim: s.rumble.verbatim,
+      })
+      .catch((err) => {
+        console.warn('[Main] ASR prewarm warning:', err instanceof Error ? err.message : err);
+      });
+    if (s.neuralCleanupEnabled) {
+      void hexCleanupRunner.startIfReady();
+    }
+    if (s.qwenCorrectorEnabled) {
+      void qwenCorrectorRunner.startIfReady(s.gpuDeviceId);
+    }
+  };
+
+  const unloadIdleWorkers = async (): Promise<void> => {
+    if (isQuitting) return;
+    await Promise.allSettled([
+      asrProxy?.stop() ?? Promise.resolve(),
+      hexCleanupRunner.stop(),
+      qwenCorrectorRunner.stop(),
+    ]);
+  };
+
+  const workerIdleController = new WorkerIdleController({
+    idleUnloadMs: DEFAULT_WORKER_IDLE_UNLOAD_MS,
+    prewarm: prewarmWorkers,
+    unload: unloadIdleWorkers,
+  });
+
   stateMachine = new DictationStateMachine({
     getSettings: () => db!.getSettings(),
     neuralCleanup: (request) => hexCleanupRunner.cleanup(request),
     qwenCorrector: (request) => qwenCorrectorRunner.correct(request),
+    onPrewarmWorkers: () => workerIdleController.markActive(),
+    onDictationIdle: () => workerIdleController.markIdle(),
     platform,
     asr: asrProxy,
     db,
@@ -445,10 +509,12 @@ async function bootstrap(): Promise<void> {
     getHexCleanupStatus,
     qwenCorrectorRunner,
     getQwenCorrectorStatus: () => qwenCorrectorRunner.getStatus(),
+    onWorkerStarted: () => workerIdleController.scheduleUnload(),
     downloadHexCleanupModel: async () => {
       if (hexCleanupModel.getBinary()) {
         await hexCleanupModel.download(publishHexCleanupStatus);
         void hexCleanupRunner.startIfReady();
+        workerIdleController.scheduleUnload();
       }
       return getHexCleanupStatus();
     },
@@ -470,14 +536,21 @@ async function bootstrap(): Promise<void> {
     },
   });
 
-  hubWindow = createHubWindow({
-    preloadPath: hubPreloadPath,
-    rendererUrl: devServerUrl,
-    rendererHtmlPath: hubHtmlPath,
-    iconPath: appIconPath,
-    startHidden: startHidden || isSmokeBoot,
-    isQuitting: () => isQuitting,
-  });
+  // Only spawn the Hub Chromium renderer when actually visible (or in --smoke-boot).
+  // Starting with --hidden keeps idle RAM ~85-120 MB lower until the user opens the Hub.
+  if (!startHidden || isSmokeBoot) {
+    hubWindow = createHubWindow({
+      preloadPath: hubPreloadPath,
+      rendererUrl: devServerUrl,
+      rendererHtmlPath: hubHtmlPath,
+      iconPath: appIconPath,
+      startHidden: startHidden || isSmokeBoot,
+      isQuitting: () => isQuitting,
+      onClosed: () => {
+        hubWindow = null;
+      },
+    });
+  }
 
   // Let the Hub window paint first before spawning background helpers / ONNX / ASR servers.
   if (!startHidden && !isSmokeBoot) {
@@ -511,10 +584,16 @@ async function bootstrap(): Promise<void> {
       onOpenHub: () => bringHubToFront(),
       onOpenShortcuts: () => {
         bringHubToFront();
-        hubWindow?.webContents.send(IPC.EVENT_NAVIGATE, {
-          page: 'settings',
-          settingsTab: 'general',
-        });
+        const payload = { page: 'settings', settingsTab: 'general' };
+        if (hubWindow && !hubWindow.isDestroyed()) {
+          if (hubWindow.webContents.isLoading()) {
+            hubWindow.webContents.once('did-finish-load', () => {
+              sendToHub(IPC.EVENT_NAVIGATE, payload);
+            });
+          } else {
+            sendToHub(IPC.EVENT_NAVIGATE, payload);
+          }
+        }
       },
       onPasteLast: () => void stateMachine?.handlePasteLast(),
       onCopyLast: () => void stateMachine?.handleCopyLast(),
@@ -563,6 +642,7 @@ async function bootstrap(): Promise<void> {
     if (cleanupStarted) return;
     cleanupStarted = true;
     isQuitting = true;
+    workerIdleController.dispose();
     stateMachine?.dispose();
     await Promise.allSettled([
       platform?.stop() ?? Promise.resolve(),
@@ -665,24 +745,28 @@ async function bootstrap(): Promise<void> {
     console.error('[Main] PlatformBridge start error:', err);
   }
 
-  // Start local GPU ASR server and optional cleanup workers cleanly in background after Hub is visible.
-  if (db.getSettings().neuralCleanupEnabled) {
-    void hexCleanupRunner.startIfReady();
-  }
-  if (db.getSettings().qwenCorrectorEnabled) {
-    void qwenCorrectorRunner.startIfReady(initialSettings.gpuDeviceId);
-  }
-  const asrStartPromise = asrProxy
-    .start({
-      gpuDeviceId: initialSettings.gpuDeviceId,
-      customBinaryPath: initialSettings.customCrispAsrPath || undefined,
-      verbatim: initialSettings.rumble.verbatim,
-    })
-    .catch((err) => {
-      console.warn('[Main] ASR startup warning:', err instanceof Error ? err.message : err);
-    });
-
+  // Keep AI workers (CrispASR, Qwen llama-server, Hex ONNX) in zero-RAM standby at normal boot.
+  // They pre-warm in parallel on hotkey press and auto-unload after 90s of inactivity.
+  let asrStartPromise: Promise<void> = Promise.resolve();
   if (isSmokeBoot) {
+    if (db.getSettings().neuralCleanupEnabled) {
+      void hexCleanupRunner.startIfReady();
+    }
+    if (db.getSettings().qwenCorrectorEnabled) {
+      void qwenCorrectorRunner.startIfReady(initialSettings.gpuDeviceId);
+    }
+    asrStartPromise = asrProxy
+      .start({
+        gpuDeviceId: initialSettings.gpuDeviceId,
+        customBinaryPath: initialSettings.customCrispAsrPath || undefined,
+        verbatim: initialSettings.rumble.verbatim,
+      })
+      .catch((err) => {
+        console.warn('[Main] ASR startup warning:', err instanceof Error ? err.message : err);
+      });
+  }
+
+  if (isSmokeBoot && hubWindow) {
     await runSmokeBootCheck({
       hubWindow,
       hudWindow: hudController.window,
@@ -796,8 +880,8 @@ async function generateQuickSmokeSpeech(): Promise<Buffer> {
     const cp = await import('node:child_process');
     const util = await import('node:util');
     const execAsync = util.promisify(cp.execFile);
-    const tmpRaw = path.join(osMod.tmpdir(), `wf-boot-${Date.now()}.wav`);
-    const tmp16 = path.join(osMod.tmpdir(), `wf-boot-16-${Date.now()}.wav`);
+    const tmpRaw = path.join(osMod.tmpdir(), `soto-boot-${Date.now()}.wav`);
+    const tmp16 = path.join(osMod.tmpdir(), `soto-boot-16-${Date.now()}.wav`);
     try {
       await execAsync(
         'powershell',

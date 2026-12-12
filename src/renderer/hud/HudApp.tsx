@@ -40,7 +40,7 @@ export const HudApp: React.FC = () => {
   const syncAudioDevices = useCallback(async () => {
     const devices = await enumerateAudioInputs();
     try {
-      await window.wisperHud?.setAudioDevices(devices);
+      await window.sotoHud?.setAudioDevices(devices);
     } catch {
       // Ignore if main isn't ready
     }
@@ -62,7 +62,7 @@ export const HudApp: React.FC = () => {
       }).catch(() => {});
     };
 
-    void window.wisperHud
+    void window.sotoHud
       ?.getState()
       .then((initial) => {
         if (!mounted) return;
@@ -92,7 +92,7 @@ export const HudApp: React.FC = () => {
     };
     navigator.mediaDevices?.addEventListener?.('devicechange', handleDeviceChange);
 
-    const unsubState = window.wisperHud?.onHudState((next) => {
+    const unsubState = window.sotoHud?.onHudState((next) => {
       if (!mounted) return;
       setPayload(next);
       let needsWarmRefresh = false;
@@ -115,11 +115,11 @@ export const HudApp: React.FC = () => {
       }
     });
 
-    const unsubSound = window.wisperHud?.onPlaySound(({ slot, dataUrl }) => {
+    const unsubSound = window.sotoHud?.onPlaySound(({ slot, dataUrl }) => {
       void audioPlayer.play(slot, dataUrl);
     });
 
-    const unsubCmd = window.wisperHud?.onRecordCmd(async (cmd) => {
+    const unsubCmd = window.sotoHud?.onRecordCmd(async (cmd) => {
       if (cmd.action === 'start') {
         if (captureRef.current) {
           await captureRef.current.cancel();
@@ -142,14 +142,14 @@ export const HudApp: React.FC = () => {
               },
               onPreflightReady: (snapshot) => {
                 if (activeSessionIdRef.current !== cmd.sessionId) return;
-                window.wisperHud?.submitPreflight({
+                window.sotoHud?.submitPreflight({
                   sessionId: cmd.sessionId,
                   ...snapshot,
                 });
               },
               onPreflightInvalidate: () => {
                 if (activeSessionIdRef.current !== cmd.sessionId) return;
-                window.wisperHud?.invalidatePreflight(cmd.sessionId);
+                window.sotoHud?.invalidatePreflight(cmd.sessionId);
               },
             });
             if (abortedSessionIdRef.current === cmd.sessionId || activeSessionIdRef.current !== cmd.sessionId) {
@@ -165,7 +165,7 @@ export const HudApp: React.FC = () => {
               setLocalErrorToast(message);
               activeSessionIdRef.current = null;
               try {
-                await window.wisperHud?.submitAudio({
+                await window.sotoHud?.submitAudio({
                   sessionId: cmd.sessionId,
                   wavBuffer: new Uint8Array(0),
                   durationMs: 0,
@@ -197,7 +197,7 @@ export const HudApp: React.FC = () => {
 
         if (!session) {
           try {
-            await window.wisperHud?.submitAudio({
+            await window.sotoHud?.submitAudio({
               sessionId: sid,
               wavBuffer: new Uint8Array(0),
               durationMs: 0,
@@ -220,14 +220,14 @@ export const HudApp: React.FC = () => {
             void res.opusPromise
               .then((opusBuffer) => {
                 if (opusBuffer && opusBuffer.byteLength > 0) {
-                  void window.wisperHud
+                  void window.sotoHud
                     ?.submitCorpusClip({ sessionId: sid, opusBuffer })
                     .catch(() => {});
                 }
               })
               .catch(() => {});
           }
-          await window.wisperHud?.submitAudio({
+          await window.sotoHud?.submitAudio({
             sessionId: sid,
             wavBuffer: res.wavBuffer,
             opusBuffer: res.opusBuffer,
@@ -241,7 +241,7 @@ export const HudApp: React.FC = () => {
         } catch (err) {
           const message = err instanceof Error ? err.message : 'Failed to capture audio';
           try {
-            await window.wisperHud?.submitAudio({
+            await window.sotoHud?.submitAudio({
               sessionId: sid,
               wavBuffer: new Uint8Array(0),
               durationMs: 0,
@@ -294,7 +294,7 @@ export const HudApp: React.FC = () => {
     }
     if (!hoveredRef.current) {
       hoveredRef.current = true;
-      void window.wisperHud?.mouseEnter().catch(() => {});
+      void window.sotoHud?.mouseEnter().catch(() => {});
     }
   }, []);
 
@@ -306,20 +306,20 @@ export const HudApp: React.FC = () => {
       hoverTimerRef.current = null;
       if (hoveredRef.current) {
         hoveredRef.current = false;
-        void window.wisperHud?.mouseLeave().catch(() => {});
+        void window.sotoHud?.mouseLeave().catch(() => {});
       }
     }, 35);
   }, []);
 
   const handlePillClick = useCallback(() => {
     if (payload.state === 'resting' || payload.state === 'ready' || payload.state === 'error') {
-      void window.wisperHud?.sendAction({ type: 'click-toggle' }).catch(() => {});
+      void window.sotoHud?.sendAction({ type: 'click-toggle' }).catch(() => {});
     }
   }, [payload.state]);
 
   const handleContextMenu = useCallback((e: React.MouseEvent) => {
     e.preventDefault();
-    void window.wisperHud?.openContextMenu().catch(() => {});
+    void window.sotoHud?.openContextMenu().catch(() => {});
   }, []);
 
   const isVertical = payload.dockPosition === 'left' || payload.dockPosition === 'right';
@@ -364,7 +364,7 @@ export const HudApp: React.FC = () => {
                   e.stopPropagation();
                   const nextProfile: MicProfile =
                     payload.micProfile === 'noisy' ? 'quiet' : 'noisy';
-                  void window.wisperHud
+                  void window.sotoHud
                     ?.sendAction({ type: 'set-mic-profile', value: nextProfile })
                     .catch(() => {});
                 }}
@@ -438,7 +438,7 @@ export const HudApp: React.FC = () => {
                 aria-label="Cancel dictation"
                 onClick={(e) => {
                   e.stopPropagation();
-                  void window.wisperHud?.sendAction({ type: 'cancel' }).catch(() => {});
+                  void window.sotoHud?.sendAction({ type: 'cancel' }).catch(() => {});
                 }}
               >
                 <X size={11} strokeWidth={2.5} />
@@ -466,7 +466,7 @@ export const HudApp: React.FC = () => {
                 aria-label="Stop and transcribe"
                 onClick={(e) => {
                   e.stopPropagation();
-                  void window.wisperHud?.sendAction({ type: 'stop' }).catch(() => {});
+                  void window.sotoHud?.sendAction({ type: 'stop' }).catch(() => {});
                 }}
               >
                 <Square size={9} fill="currentColor" strokeWidth={0} />

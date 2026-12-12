@@ -43,6 +43,10 @@ export interface StateMachineDeps {
   onHistoryAdded: (entry: HistoryEntry) => void;
   onSuggestionsUpdated?: () => void;
   getExtraExcludePids?: () => number[];
+  /** Invoked on dictation start so idle-unloaded AI workers pre-warm in parallel while speaking. */
+  onPrewarmWorkers?: () => void;
+  /** Invoked when dictation returns to idle so AI workers can unload after inactivity. */
+  onDictationIdle?: () => void;
 }
 
 export interface AudioSubmitPayload {
@@ -490,6 +494,7 @@ export class DictationStateMachine {
   }
 
   private async startRecordingSession(mode: 'active_ptt' | 'active_popo'): Promise<void> {
+    this.deps.onPrewarmWorkers?.();
     this.abortActivePreflight();
     this.clearErrorResetTimer();
     this.clearSuggestionToastTimer();
@@ -562,6 +567,7 @@ export class DictationStateMachine {
     this.state = 'error';
     this.deps.playSound('error');
     this.emitHudState({ message, kind: 'error' });
+    this.deps.onDictationIdle?.();
 
     this.errorResetTimer = setTimeout(() => {
       this.errorResetTimer = null;
@@ -628,6 +634,7 @@ export class DictationStateMachine {
       }
 
       await this.unmuteAudioSafely();
+      this.deps.onDictationIdle?.();
       return;
     }
 
@@ -691,6 +698,7 @@ export class DictationStateMachine {
     this.recordingStartedAt = null;
     this.activeForegroundApp = null;
     this.state = this.computeIdleState();
+    this.deps.onDictationIdle?.();
 
     if (cancelledSessionId) {
       this.emitRecordCommand('cancel', cancelledSessionId, settings);
@@ -698,6 +706,7 @@ export class DictationStateMachine {
 
     this.emitHudState();
     await this.unmuteAudioSafely();
+    this.deps.onDictationIdle?.();
   }
 
   async handleCancel(): Promise<void> {
@@ -725,6 +734,7 @@ export class DictationStateMachine {
     this.recordingStartedAt = null;
     this.activeForegroundApp = null;
     this.state = this.computeIdleState();
+    this.deps.onDictationIdle?.();
 
     if (wasRecording && cancelledSessionId) {
       this.emitRecordCommand('cancel', cancelledSessionId, settings);
@@ -732,6 +742,7 @@ export class DictationStateMachine {
 
     this.emitHudState();
     await this.unmuteAudioSafely();
+    this.deps.onDictationIdle?.();
   }
 
   async handleAudioSubmitted(payload: AudioSubmitPayload): Promise<void> {
@@ -834,6 +845,7 @@ export class DictationStateMachine {
       this.activeForegroundApp = null;
       this.state = this.computeIdleState();
       this.emitHudState();
+      this.deps.onDictationIdle?.();
       return;
     }
 
@@ -904,6 +916,7 @@ export class DictationStateMachine {
     this.recordingStartedAt = null;
     this.activeForegroundApp = null;
     this.state = this.computeIdleState();
+    this.deps.onDictationIdle?.();
 
     if (!pasteResult.ok) {
       await this.deps.platform.copyText(textToPaste);

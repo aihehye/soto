@@ -169,9 +169,24 @@ function getWritableResourcesDir(customResourcesDir?: string): string {
     return devRes;
   }
 
-  const fallback = app
-    ? path.join(app.getPath('userData'), 'resources')
-    : path.join(os.homedir(), '.wisper-flow', 'resources');
+  let fallback: string;
+  if (app) {
+    fallback = path.join(app.getPath('userData'), 'resources');
+  } else {
+    const sotoRes = path.join(os.homedir(), '.soto', 'resources');
+    const legacyRes = path.join(os.homedir(), '.wisper-flow', 'resources');
+    if (!fs.existsSync(sotoRes) && fs.existsSync(legacyRes)) {
+      try {
+        fs.mkdirSync(path.dirname(sotoRes), { recursive: true });
+        fs.renameSync(legacyRes, sotoRes);
+        fallback = sotoRes;
+      } catch {
+        fallback = legacyRes;
+      }
+    } else {
+      fallback = sotoRes;
+    }
+  }
   fs.mkdirSync(fallback, { recursive: true });
   return fallback;
 }

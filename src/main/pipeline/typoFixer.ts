@@ -1524,7 +1524,7 @@ export function fixKeyboardTypos(
   const dictIndex = buildDictionaryIndex(dictionaryEntries);
   let segments = tokenize(text);
 
-  // 1. Multi-word dictionary phrase matching (e.g. "wisper flow" -> "Wisper Flow")
+  // 1. Multi-word dictionary phrase matching (e.g. "t3 code" -> "T3 Code")
   segments = applyMultiWordDictionaryPass(segments, dictIndex);
 
   // 2. Accidental space splits & compound merges (e.g. "akey bvoard" -> "a keyboard", "auto sugess" -> "auto-suggest")

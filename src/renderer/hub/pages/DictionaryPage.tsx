@@ -86,14 +86,14 @@ export const DictionaryPage: React.FC<{ supportsHints: boolean }> = ({ supportsH
 
   const loadEntries = useCallback(async () => {
     try {
-      const list = await window.wisperHub?.listDictionary();
+      const list = await window.sotoHub?.listDictionary();
       if (Array.isArray(list)) setEntries(list);
     } catch {}
   }, []);
 
   const loadSuggestions = useCallback(async () => {
     try {
-      const list = await window.wisperHub?.listDictionarySuggestions();
+      const list = await window.sotoHub?.listDictionarySuggestions();
       if (Array.isArray(list)) setSuggestions(list);
     } catch {}
   }, []);
@@ -101,7 +101,7 @@ export const DictionaryPage: React.FC<{ supportsHints: boolean }> = ({ supportsH
   useEffect(() => {
     void loadEntries();
     void loadSuggestions();
-    const unsub = window.wisperHub?.onSuggestionsUpdated(() => {
+    const unsub = window.sotoHub?.onSuggestionsUpdated(() => {
       void loadSuggestions();
     });
     return () => unsub?.();
@@ -111,7 +111,7 @@ export const DictionaryPage: React.FC<{ supportsHints: boolean }> = ({ supportsH
     setBusySuggestionId(suggestion.id);
     setSuggestions((prev) => prev.filter((item) => item.id !== suggestion.id));
     try {
-      await window.wisperHub?.acceptDictionarySuggestion(suggestion.id);
+      await window.sotoHub?.acceptDictionarySuggestion(suggestion.id);
       await loadEntries();
       showStatus(`Added "${suggestion.phrase}" → "${suggestion.replacement}".`);
     } catch {
@@ -126,7 +126,7 @@ export const DictionaryPage: React.FC<{ supportsHints: boolean }> = ({ supportsH
     setBusySuggestionId(suggestionId);
     setSuggestions((prev) => prev.filter((item) => item.id !== suggestionId));
     try {
-      await window.wisperHub?.dismissDictionarySuggestion(suggestionId);
+      await window.sotoHub?.dismissDictionarySuggestion(suggestionId);
     } catch {
       await loadSuggestions();
     } finally {
@@ -157,7 +157,7 @@ export const DictionaryPage: React.FC<{ supportsHints: boolean }> = ({ supportsH
 
     setSaving(true);
     try {
-      await window.wisperHub?.upsertDictionary({
+      await window.sotoHub?.upsertDictionary({
         phrase,
         replacement,
         enabled: true,
@@ -175,7 +175,7 @@ export const DictionaryPage: React.FC<{ supportsHints: boolean }> = ({ supportsH
       prev.map((item) => (item.id === entry.id ? { ...item, enabled: !item.enabled } : item)),
     );
     try {
-      await window.wisperHub?.upsertDictionary({
+      await window.sotoHub?.upsertDictionary({
         ...entry,
         enabled: !entry.enabled,
       });
@@ -198,7 +198,7 @@ export const DictionaryPage: React.FC<{ supportsHints: boolean }> = ({ supportsH
     if (entry.replacement !== null && !replacement) return;
 
     try {
-      await window.wisperHub?.upsertDictionary({
+      await window.sotoHub?.upsertDictionary({
         ...entry,
         phrase,
         replacement,
@@ -211,7 +211,7 @@ export const DictionaryPage: React.FC<{ supportsHints: boolean }> = ({ supportsH
   const handleDelete = async (id: string) => {
     setEntries((prev) => prev.filter((e) => e.id !== id));
     try {
-      await window.wisperHub?.deleteDictionary(id);
+      await window.sotoHub?.deleteDictionary(id);
     } catch {
       await loadEntries();
     }
@@ -234,7 +234,7 @@ export const DictionaryPage: React.FC<{ supportsHints: boolean }> = ({ supportsH
     setSaving(true);
     try {
       for (const item of missing) {
-        await window.wisperHub?.upsertDictionary({
+        await window.sotoHub?.upsertDictionary({
           phrase: item.phrase,
           replacement: item.replacement,
           enabled: true,
@@ -264,7 +264,7 @@ export const DictionaryPage: React.FC<{ supportsHints: boolean }> = ({ supportsH
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = 'wisper-flow-dictionary.json';
+    link.download = 'soto-dictionary.json';
     link.click();
     URL.revokeObjectURL(url);
     showStatus(`Exported ${entries.length} dictionary entries.`);
@@ -331,7 +331,7 @@ export const DictionaryPage: React.FC<{ supportsHints: boolean }> = ({ supportsH
       setSaving(true);
       try {
         for (const item of toImport) {
-          await window.wisperHub?.upsertDictionary(item);
+          await window.sotoHub?.upsertDictionary(item);
         }
         await loadEntries();
         showStatus(

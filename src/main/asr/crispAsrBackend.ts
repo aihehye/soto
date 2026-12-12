@@ -5,28 +5,21 @@ import { execFile, spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { GpuDeviceInfo, ModelStatus } from '../../shared/types';
-import { getCohereLanguageCode } from '../../shared/defaults';
+// @ts-ignore Node --experimental-strip-types requires explicit .ts extension
+import { getCohereLanguageCode } from '../../shared/defaults.ts';
 import type { AsrBackend, AsrStartOptions, TranscribeRequest, TranscribeResult } from './types';
-import { ARTIFACTS_META, getCohereNanoModelPath, getCrispAsrBinaryPath } from './modelManager';
-import { findFreePort, killProcessTree, pickBestGpuDevice } from './llamaServerBackend';
+// @ts-ignore Node --experimental-strip-types requires explicit .ts extension
+import { ARTIFACTS_META, getCohereNanoModelPath, getCrispAsrBinaryPath } from './modelManager.ts';
+// @ts-ignore Node --experimental-strip-types requires explicit .ts extension
+import { findFreePort, killProcessTree, pickBestGpuDevice, withGpuRuntimeEnv } from './llamaServerBackend.ts';
 import {
   DEFAULT_MAX_CHUNK_SEC,
   DEFAULT_MIN_CHUNK_SEC,
-  encodePcm16MonoWav,
   preprocessWavForAsr,
-} from './wavUtils';
+// @ts-ignore Node --experimental-strip-types requires explicit .ts extension
+} from './wavUtils.ts';
 
 const execFileAsync = promisify(execFile);
-
-function withLinuxRuntimeLibPath(binPath: string, baseEnv: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  if (process.platform !== 'linux') return baseEnv;
-  const binDir = path.dirname(binPath);
-  const existing = baseEnv.LD_LIBRARY_PATH;
-  return {
-    ...baseEnv,
-    LD_LIBRARY_PATH: existing ? `${binDir}:${existing}` : binDir,
-  };
-}
 
 /**
  * Lossless Cohere Transcribe 2 GPU kernel optimization flags supported by CrispASR.
@@ -123,7 +116,7 @@ export function resolveCrispGpuCliArgs(chosen: GpuDeviceInfo | null): {
   const backend = m[1].toLowerCase();
   const deviceIdx = m[2];
   return {
-    cliArgs: ['--gpu-backend', backend, '-dev', deviceIdx],
+    cliArgs: ['--gpu-backend', backend, '-dev', deviceIdx, '-t', '2'],
     useGpuEnv: true,
   };
 }
@@ -138,6 +131,7 @@ export class CrispAsrBackend implements AsrBackend {
   private isStopping = false;
   private pending: Promise<unknown> = Promise.resolve();
   private lastStartOptions: AsrStartOptions | null = null;
+  private cachedDevicesKey: string | null = null;
   private status: ModelStatus;
 
   constructor(options?: { resourcesDir?: string }) {
@@ -220,7 +214,7 @@ export class CrispAsrBackend implements AsrBackend {
         encoding: 'utf8',
         timeout: 10000,
         windowsHide: true,
-        env: withLinuxRuntimeLibPath(binPath),
+        env: withGpuRuntimeEnv(binPath),
       });
       const devices = parseCrispDiagnosticsDevices(`${stdout ?? ''}\n${stderr ?? ''}`);
       this.updateStatus({ availableDevices: devices });
@@ -237,10 +231,34 @@ export class CrispAsrBackend implements AsrBackend {
   }
 
   start(options: AsrStartOptions): Promise<void> {
+    if (
+      this.proc &&
+      this.proc.exitCode === null &&
+      this.baseUrl &&
+      this.status.state === 'ready' &&
+      this.lastStartOptions &&
+      this.lastStartOptions.gpuDeviceId === options.gpuDeviceId &&
+      (this.lastStartOptions.customBinaryPath ?? '') === (options.customBinaryPath ?? '') &&
+      Boolean(this.lastStartOptions.verbatim) === Boolean(options.verbatim)
+    ) {
+      return Promise.resolve();
+    }
     return this.enqueue(() => this.startInternal(options));
   }
 
   private async startInternal(options: AsrStartOptions): Promise<void> {
+    if (
+      this.proc &&
+      this.proc.exitCode === null &&
+      this.baseUrl &&
+      this.status.state === 'ready' &&
+      this.lastStartOptions &&
+      this.lastStartOptions.gpuDeviceId === options.gpuDeviceId &&
+      (this.lastStartOptions.customBinaryPath ?? '') === (options.customBinaryPath ?? '') &&
+      Boolean(this.lastStartOptions.verbatim) === Boolean(options.verbatim)
+    ) {
+      return;
+    }
     await this.stopInternal();
     this.lastStartOptions = { ...options };
     const binPath = await this.resolveBinaryPath(options.customBinaryPath);
@@ -255,7 +273,14 @@ export class CrispAsrBackend implements AsrBackend {
       throw new Error(message);
     }
 
-    const devices = await this.listDevices(options.customBinaryPath);
+    const cacheKey = options.customBinaryPath?.trim() || '__default__';
+    const devices =
+      this.cachedDevicesKey === cacheKey && this.status.availableDevices.length > 0
+        ? this.status.availableDevices
+        : await this.listDevices(options.customBinaryPath);
+    if (devices.length > 0) {
+      this.cachedDevicesKey = cacheKey;
+    }
     const chosen = pickBestGpuDevice(devices, options.gpuDeviceId);
     const { cliArgs: gpuCliArgs, useGpuEnv } = resolveCrispGpuCliArgs(chosen);
 
@@ -277,7 +302,7 @@ export class CrispAsrBackend implements AsrBackend {
 
     this.isStopping = false;
     let stderrTail = '';
-    const procEnv = withLinuxRuntimeLibPath(
+    const procEnv = withGpuRuntimeEnv(
       binPath,
       useGpuEnv ? { ...process.env, ...CRISPASR_COHERE_V2_GPU_ENV } : process.env
     );
@@ -317,7 +342,6 @@ export class CrispAsrBackend implements AsrBackend {
 
     try {
       await this.waitForHealth(baseUrl, () => earlyExitError);
-      await this.runWarmup(baseUrl);
       const device = stderrTail.match(/^cohere_v2: encoder [^\r\n]*, backend ([^\r\n]+)/m)?.[1].trim();
       const friendlyName = chosen
         ? `${chosen.description} (${device || chosen.id})`
@@ -360,27 +384,9 @@ export class CrispAsrBackend implements AsrBackend {
         // Still booting
       }
 
-      await new Promise((r) => setTimeout(r, 250));
+      await new Promise((r) => setTimeout(r, 50));
     }
     throw new Error('Timed out waiting for crispasr /health check');
-  }
-
-  private async runWarmup(baseUrl: string): Promise<void> {
-    // Warm up GPU kernels / graph cache during startup instead of first dictation.
-    const silentSamples = new Int16Array(Math.floor(16000 * 0.4));
-    const silentWav = encodePcm16MonoWav(silentSamples, 16000);
-    try {
-      const form = new FormData();
-      form.append('file', new Blob([new Uint8Array(silentWav)], { type: 'audio/wav' }), 'warmup.wav');
-      form.append('language', 'en');
-      await fetch(`${baseUrl}/v1/audio/transcriptions`, {
-        method: 'POST',
-        body: form,
-        signal: AbortSignal.timeout(15000),
-      });
-    } catch {
-      // Non-fatal if warmup returns a short-audio warning
-    }
   }
 
   stop(): Promise<void> {
@@ -412,7 +418,11 @@ export class CrispAsrBackend implements AsrBackend {
 
   private async transcribeInternal(req: TranscribeRequest): Promise<TranscribeResult> {
     const verbatim = Boolean(req.rumble.verbatim);
-    if (this.status.state === 'ready' && this.lastStartOptions && verbatim !== Boolean(this.lastStartOptions.verbatim)) {
+    if (this.status.state !== 'ready' || !this.baseUrl) {
+      if (this.lastStartOptions) {
+        await this.startInternal({ ...this.lastStartOptions, verbatim });
+      }
+    } else if (this.lastStartOptions && verbatim !== Boolean(this.lastStartOptions.verbatim)) {
       await this.startInternal({ ...this.lastStartOptions, verbatim });
     }
 

@@ -10,7 +10,7 @@ using System.Web.Script.Serialization;
 using System.Windows.Automation;
 using System.Windows.Forms;
 
-namespace WisperFlowHelper
+namespace SotoHelper
 {
     internal static class Program
     {
@@ -964,7 +964,7 @@ namespace WisperFlowHelper
         {
             public HelperWindow()
             {
-                CreateHandle(new CreateParams { Caption = "WisperWinHelperHidden" });
+                CreateHandle(new CreateParams { Caption = "SotoWinHelperHidden" });
             }
 
             public void BeginInvoke(Action action)
@@ -1146,7 +1146,8 @@ namespace WisperFlowHelper
     // ---- Windows Core Audio (WASAPI) per-session muter ----
     internal sealed class WasapiMuter
     {
-        private static readonly string CrashStatePath = Path.Combine(Path.GetTempPath(), "wisper-flow-muted-sessions.json");
+        private static readonly string CrashStatePath = Path.Combine(Path.GetTempPath(), "soto-muted-sessions.json");
+        private static readonly string LegacyCrashStatePath = Path.Combine(Path.GetTempPath(), "wisper-flow-muted-sessions.json");
         private readonly List<string> _mutedSessionIds = new List<string>();
         private readonly object _lock = new object();
 
@@ -1154,26 +1155,29 @@ namespace WisperFlowHelper
         {
             lock (_lock)
             {
-                if (!File.Exists(CrashStatePath)) return;
-                try
+                foreach (var crashPath in new[] { CrashStatePath, LegacyCrashStatePath })
                 {
-                    var raw = File.ReadAllText(CrashStatePath);
-                    var ids = new JavaScriptSerializer().Deserialize<List<string>>(raw);
-                    if (ids != null && ids.Count > 0)
+                    if (!File.Exists(crashPath)) continue;
+                    try
                     {
-                        var toRestore = new HashSet<string>(ids);
-                        ForEachSession((ctrl2, vol, pid, sessionId) =>
+                        var raw = File.ReadAllText(crashPath);
+                        var ids = new JavaScriptSerializer().Deserialize<List<string>>(raw);
+                        if (ids != null && ids.Count > 0)
                         {
-                            if (toRestore.Contains(sessionId))
+                            var toRestore = new HashSet<string>(ids);
+                            ForEachSession((ctrl2, vol, pid, sessionId) =>
                             {
-                                Guid ctx = Guid.Empty;
-                                vol.SetMute(false, ref ctx);
-                            }
-                        });
+                                if (toRestore.Contains(sessionId))
+                                {
+                                    Guid ctx = Guid.Empty;
+                                    vol.SetMute(false, ref ctx);
+                                }
+                            });
+                        }
                     }
+                    catch { }
+                    try { File.Delete(crashPath); } catch { }
                 }
-                catch { }
-                try { File.Delete(CrashStatePath); } catch { }
             }
         }
 

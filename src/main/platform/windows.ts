@@ -100,12 +100,12 @@ export class WindowsBridge implements PlatformBridge {
     const appPath = typeof app?.getAppPath === 'function' ? app.getAppPath() : process.cwd();
     const candidates = [
       process.resourcesPath
-        ? path.join(process.resourcesPath, 'win-helper', 'wisper-win-helper.exe')
+        ? path.join(process.resourcesPath, 'win-helper', 'soto-win-helper.exe')
         : '',
-      path.resolve(appPath, 'native/win-helper/wisper-win-helper.exe'),
-      path.resolve(__dirname, '../../native/win-helper/wisper-win-helper.exe'),
-      path.resolve(__dirname, '../../../native/win-helper/wisper-win-helper.exe'),
-      path.resolve(process.cwd(), 'native/win-helper/wisper-win-helper.exe'),
+      path.resolve(appPath, 'native/win-helper/soto-win-helper.exe'),
+      path.resolve(__dirname, '../../native/win-helper/soto-win-helper.exe'),
+      path.resolve(__dirname, '../../../native/win-helper/soto-win-helper.exe'),
+      path.resolve(process.cwd(), 'native/win-helper/soto-win-helper.exe'),
     ].filter(Boolean);
 
     for (const candidate of candidates) {
@@ -115,7 +115,7 @@ export class WindowsBridge implements PlatformBridge {
     }
 
     throw new Error(
-      `wisper-win-helper.exe not found. Checked: ${candidates.join(', ')}. Run "npm run build:win-helper".`
+      `soto-win-helper.exe not found. Checked: ${candidates.join(', ')}. Run "npm run build:win-helper".`
     );
   }
 
@@ -139,7 +139,7 @@ export class WindowsBridge implements PlatformBridge {
       const readyTimer = setTimeout(() => {
         if (!settled) {
           settled = true;
-          rejectReady(new Error('Timed out waiting for wisper-win-helper.exe ready event'));
+          rejectReady(new Error('Timed out waiting for soto-win-helper.exe ready event'));
         }
       }, 6000);
 
@@ -206,13 +206,13 @@ export class WindowsBridge implements PlatformBridge {
           this.helperPid = null;
         }
         this.rejectAllPending(
-          new Error(`wisper-win-helper.exe exited (code=${code}, signal=${signal})`)
+          new Error(`soto-win-helper.exe exited (code=${code}, signal=${signal})`)
         );
 
         if (!settled) {
           settled = true;
           clearTimeout(readyTimer);
-          rejectReady(new Error(`wisper-win-helper.exe exited before ready (code=${code})`));
+          rejectReady(new Error(`soto-win-helper.exe exited before ready (code=${code})`));
           return;
         }
 
@@ -300,7 +300,7 @@ export class WindowsBridge implements PlatformBridge {
   ): Promise<HelperMessage> {
     const child = this.proc;
     if (!child || !child.stdin.writable) {
-      return Promise.reject(new Error(`Cannot send "${cmd}": wisper-win-helper is not running`));
+      return Promise.reject(new Error(`Cannot send "${cmd}": soto-win-helper is not running`));
     }
 
     const id = this.nextId++;
@@ -417,24 +417,24 @@ export class WindowsBridge implements PlatformBridge {
 
   async selectAllAndCopy(): Promise<SelectAllCopyResult> {
     const previousClipboard = clipboard.readText();
-    const sentinel = `__WISPER_FIX_SENTINEL_${Date.now()}__`;
+    const sentinel = `__SOTO_FIX_SENTINEL_${Date.now()}__`;
     clipboard.writeText(sentinel);
 
     // Release Alt/Win/Shift if still held from the hotkey, then send Ctrl+A and Ctrl+C
     const psScript = [
       'Add-Type -TypeDefinition @"',
       'using System; using System.Runtime.InteropServices;',
-      'public static class WfKeys {',
+      'public static class SotoKeys {',
       '  [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);',
       '  public static void Up(byte vk) { keybd_event(vk, 0, 2, UIntPtr.Zero); }',
       '  public static void Down(byte vk) { keybd_event(vk, 0, 0, UIntPtr.Zero); }',
       '}',
       '"@',
-      '[WfKeys]::Up(0x12); [WfKeys]::Up(0xA4); [WfKeys]::Up(0xA5); [WfKeys]::Up(0x10); [WfKeys]::Up(0x5B)',
+      '[SotoKeys]::Up(0x12); [SotoKeys]::Up(0xA4); [SotoKeys]::Up(0xA5); [SotoKeys]::Up(0x10); [SotoKeys]::Up(0x5B)',
       'Start-Sleep -Milliseconds 35',
-      '[WfKeys]::Down(0x11); [WfKeys]::Down(0x41); Start-Sleep -Milliseconds 15; [WfKeys]::Up(0x41); [WfKeys]::Up(0x11)',
+      '[SotoKeys]::Down(0x11); [SotoKeys]::Down(0x41); Start-Sleep -Milliseconds 15; [SotoKeys]::Up(0x41); [SotoKeys]::Up(0x11)',
       'Start-Sleep -Milliseconds 35',
-      '[WfKeys]::Down(0x11); [WfKeys]::Down(0x43); Start-Sleep -Milliseconds 15; [WfKeys]::Up(0x43); [WfKeys]::Up(0x11)',
+      '[SotoKeys]::Down(0x11); [SotoKeys]::Down(0x43); Start-Sleep -Milliseconds 15; [SotoKeys]::Up(0x43); [SotoKeys]::Up(0x11)',
     ].join('\n');
 
     try {

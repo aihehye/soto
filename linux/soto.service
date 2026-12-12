@@ -5,7 +5,7 @@ After=graphical-session.target pipewire.service wireplumber.service
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/wisper-flow --hidden
+ExecStart=/usr/bin/soto --hidden
 Restart=on-failure
 RestartSec=2
 

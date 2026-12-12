@@ -22,8 +22,8 @@ if (!csc) {
 }
 
 const src = path.join(root, 'native', 'win-helper', 'WinHelper.cs');
-const testDir = process.argv.includes('--test') ? fs.mkdtempSync(path.join(os.tmpdir(), 'wisper-hotkeys-')) : null;
-const out = path.join(testDir ?? path.dirname(src), 'wisper-win-helper.exe');
+const testDir = process.argv.includes('--test') ? fs.mkdtempSync(path.join(os.tmpdir(), 'soto-hotkeys-')) : null;
+const out = path.join(testDir ?? path.dirname(src), 'soto-win-helper.exe');
 
 const cscDir = path.dirname(csc);
 const wpfDir = path.join(cscDir, 'WPF');

@@ -11,7 +11,7 @@ import { getTokenUsageStats } from '../src/main/storage/stats.ts';
 
 describe('Token Usage Stats & Dictionary Suggestions DB', () => {
   it('migrates legacy history table safely and computes measured vs estimated token stats', () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wf-token-db-'));
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'soto-token-db-'));
     const dbPath = path.join(tmpDir, 'legacy.sqlite');
 
     try {
@@ -120,25 +120,25 @@ describe('Token Usage Stats & Dictionary Suggestions DB', () => {
 
     // Skip identical phrase/replacement
     assert.equal(
-      db.addDictionarySuggestion({ phrase: 'Wisper', replacement: 'wisper', appName: 'chrome.exe' }),
+      db.addDictionarySuggestion({ phrase: 'Soto', replacement: 'soto', appName: 'chrome.exe' }),
       null
     );
 
     const s1 = db.addDictionarySuggestion({
-      phrase: 'whisper flow',
-      replacement: 'Wisper Flow',
+      phrase: 'so toe app',
+      replacement: 'Soto App',
       appName: 'chrome.exe',
     });
     assert.ok(s1);
-    assert.equal(s1.phrase, 'whisper flow');
-    assert.equal(s1.replacement, 'Wisper Flow');
+    assert.equal(s1.phrase, 'so toe app');
+    assert.equal(s1.replacement, 'Soto App');
     assert.equal(s1.appName, 'chrome.exe');
 
     // Dedup case-insensitively
     assert.equal(
       db.addDictionarySuggestion({
-        phrase: 'Whisper Flow',
-        replacement: 'wisper flow',
+        phrase: 'So Toe App',
+        replacement: 'soto app',
         appName: 'antigravity.exe',
       }),
       null
@@ -155,10 +155,10 @@ describe('Token Usage Stats & Dictionary Suggestions DB', () => {
     // Accept s1 -> moves to dictionary and deletes from suggestions
     const accepted = db.acceptDictionarySuggestion(s1.id);
     assert.ok(accepted);
-    assert.equal(accepted.phrase, 'whisper flow');
-    assert.equal(accepted.replacement, 'Wisper Flow');
+    assert.equal(accepted.phrase, 'so toe app');
+    assert.equal(accepted.replacement, 'Soto App');
     assert.equal(db.listDictionarySuggestions().length, 1);
-    assert.ok(db.listDictionary().some((d) => d.phrase === 'whisper flow' && d.replacement === 'Wisper Flow'));
+    assert.ok(db.listDictionary().some((d) => d.phrase === 'so toe app' && d.replacement === 'Soto App'));
 
     // Dismiss s2
     db.dismissDictionarySuggestion(s2.id);

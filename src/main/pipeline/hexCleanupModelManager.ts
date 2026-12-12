@@ -41,7 +41,7 @@ export class HexCleanupModelManager {
   constructor(userData: string, appPath: string, packagedResources?: string) {
     this.installDir = path.join(userData, 'resources', 'models', MODEL_DIR);
     this.bundledDir = path.join(packagedResources ?? appPath, 'resources', 'models', MODEL_DIR);
-    const binaryName = process.platform === 'win32' ? 'wisper-hex-cleanup.exe' : 'wisper-hex-cleanup';
+    const binaryName = process.platform === 'win32' ? 'soto-hex-cleanup.exe' : 'soto-hex-cleanup';
     this.binary = packagedResources
       ? path.join(packagedResources, 'hex-cleanup', binaryName)
       : path.join(appPath, 'native', 'hex-cleanup', binaryName);

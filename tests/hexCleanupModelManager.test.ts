@@ -10,14 +10,14 @@ import type { HexCleanupDownloadProgress } from '../src/shared/types';
 const modelFiles = ['cleanup_tagger_v3.int8.onnx', 'tokenizer.json', 'runtime.json'];
 
 it('prefers a complete user model and falls back to the bundled model', async (t) => {
-  const dir = await mkdtemp(path.join(tmpdir(), 'wisper-hex-model-test-'));
+  const dir = await mkdtemp(path.join(tmpdir(), 'soto-hex-model-test-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const userData = path.join(dir, 'user');
   const resources = path.join(dir, 'bundle');
   const userModel = path.join(userData, 'resources', 'models', 'hex-cleanup-tagger-v3');
   const bundledModel = path.join(resources, 'resources', 'models', 'hex-cleanup-tagger-v3');
   const binary = path.join(resources, 'hex-cleanup',
-    process.platform === 'win32' ? 'wisper-hex-cleanup.exe' : 'wisper-hex-cleanup');
+    process.platform === 'win32' ? 'soto-hex-cleanup.exe' : 'soto-hex-cleanup');
   const manager = new HexCleanupModelManager(userData, dir, resources);
   assert.equal(manager.getBinary(), undefined);
   await mkdir(path.dirname(binary), { recursive: true });
@@ -34,7 +34,7 @@ it('prefers a complete user model and falls back to the bundled model', async (t
 });
 
 it('resumes a partial model download and discards a complete archive with the wrong checksum', async (t) => {
-  const dir = await mkdtemp(path.join(tmpdir(), 'wisper-hex-download-test-'));
+  const dir = await mkdtemp(path.join(tmpdir(), 'soto-hex-download-test-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const userData = path.join(dir, 'user');
   const parent = path.join(userData, 'resources', 'models');

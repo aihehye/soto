@@ -1,5 +1,5 @@
 {
-  "name": "wisper-flow",
+  "name": "soto",
   "version": "1.0.0",
   "description": "Soto brings local voice typing to Windows and Linux.",
   "main": "dist/main/index.js",
@@ -36,7 +36,7 @@
     "vite": "^6.3.5"
   },
   "build": {
-    "appId": "com.wisperflow.local",
+    "appId": "com.soto.app",
     "productName": "Soto",
     "npmRebuild": false,
     "directories": {
@@ -52,12 +52,12 @@
     ],
     "extraResources": [
       {
-        "from": "native/win-helper/wisper-win-helper.exe",
-        "to": "win-helper/wisper-win-helper.exe"
+        "from": "native/win-helper/soto-win-helper.exe",
+        "to": "win-helper/soto-win-helper.exe"
       },
       {
-        "from": "native/hex-cleanup/wisper-hex-cleanup.exe",
-        "to": "hex-cleanup/wisper-hex-cleanup.exe"
+        "from": "native/hex-cleanup/soto-hex-cleanup.exe",
+        "to": "hex-cleanup/soto-hex-cleanup.exe"
       }
     ],
     "win": {
@@ -85,7 +85,7 @@
         "dir"
       ],
       "category": "Utility",
-      "executableName": "wisper-flow"
+      "executableName": "soto"
     }
   }
 }

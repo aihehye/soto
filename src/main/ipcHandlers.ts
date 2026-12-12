@@ -61,6 +61,7 @@ export interface AppRuntimeContext {
   downloadHexCleanupModel: () => Promise<HexCleanupStatus>;
   qwenCorrectorRunner: QwenCorrectorRunner;
   getQwenCorrectorStatus: () => QwenCorrectorStatus;
+  onWorkerStarted?: () => void;
   soundResolver: SoundResolver;
   getHubWindow: () => BrowserWindow | null;
   getHudController: () => HudWindowController | null;
@@ -75,7 +76,7 @@ export interface AppRuntimeContext {
 
 async function generateQuickSmokeWav(): Promise<Buffer> {
   if (process.platform === 'win32') {
-    const tmpRaw = path.join(os.tmpdir(), `wf-ui-smoke-${Date.now()}.wav`);
+    const tmpRaw = path.join(os.tmpdir(), `soto-ui-smoke-${Date.now()}.wav`);
     const psScript = [
       'Add-Type -AssemblyName System.Speech',
       '$s = New-Object System.Speech.Synthesis.SpeechSynthesizer',
@@ -137,14 +138,23 @@ export function registerIpcHandlers(ctx: AppRuntimeContext): void {
     next: AppSettings
   ): Promise<void> => {
     if (prev.neuralCleanupEnabled !== next.neuralCleanupEnabled) {
-      if (next.neuralCleanupEnabled) void ctx.hexCleanupRunner.startIfReady();
-      else void ctx.hexCleanupRunner.stop();
+      if (next.neuralCleanupEnabled) {
+        void ctx.hexCleanupRunner.startIfReady();
+        ctx.onWorkerStarted?.();
+      } else {
+        void ctx.hexCleanupRunner.stop();
+      }
     }
     if (prev.qwenCorrectorEnabled !== next.qwenCorrectorEnabled) {
-      if (next.qwenCorrectorEnabled) void ctx.qwenCorrectorRunner.startIfReady(next.gpuDeviceId);
-      else void ctx.qwenCorrectorRunner.stop();
+      if (next.qwenCorrectorEnabled) {
+        void ctx.qwenCorrectorRunner.startIfReady(next.gpuDeviceId);
+        ctx.onWorkerStarted?.();
+      } else {
+        void ctx.qwenCorrectorRunner.stop();
+      }
     } else if (prev.gpuDeviceId !== next.gpuDeviceId && next.qwenCorrectorEnabled) {
       void ctx.qwenCorrectorRunner.restart(next.gpuDeviceId);
+      ctx.onWorkerStarted?.();
     }
     if (prev.launchAtLogin !== next.launchAtLogin) {
       try {
@@ -169,6 +179,7 @@ export function registerIpcHandlers(ctx: AppRuntimeContext): void {
       if (prev.asrEngine !== next.asrEngine) {
         try {
           await ctx.switchAsrEngine(next.asrEngine, next);
+          ctx.onWorkerStarted?.();
         } catch {
           // The selected engine publishes its startup error through the model status.
         }
@@ -181,6 +192,7 @@ export function registerIpcHandlers(ctx: AppRuntimeContext): void {
             verbatim: next.rumble.verbatim,
           })
           .catch(() => {});
+        ctx.onWorkerStarted?.();
       }
     }
 

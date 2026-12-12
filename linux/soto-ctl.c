@@ -9,7 +9,7 @@
 
 int main(int argc, char **argv) {
     if (argc < 2) {
-        fprintf(stderr, "Usage: wisper-flow-ctl <ptt-start|ptt-stop|toggle|cancel|paste-last|copy-last|show-hub|toggle-hud|reload-theme|status>\n");
+        fprintf(stderr, "Usage: soto-ctl <ptt-start|ptt-stop|toggle|cancel|paste-last|copy-last|show-hub|toggle-hud|reload-theme|status>\n");
         return 1;
     }
 
@@ -21,7 +21,7 @@ int main(int argc, char **argv) {
     struct sockaddr_un addr;
     memset(&addr, 0, sizeof(addr));
     addr.sun_family = AF_UNIX;
-    snprintf(addr.sun_path, sizeof(addr.sun_path), "%s/wisper-flow.sock", runtime_dir);
+    snprintf(addr.sun_path, sizeof(addr.sun_path), "%s/soto.sock", runtime_dir);
 
     int fd = socket(AF_UNIX, SOCK_STREAM, 0);
     if (fd < 0) {
@@ -30,7 +30,7 @@ int main(int argc, char **argv) {
     }
 
     if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
-        fprintf(stderr, "wisper-flow daemon not running (%s): %s\n", addr.sun_path, strerror(errno));
+        fprintf(stderr, "soto daemon not running (%s): %s\n", addr.sun_path, strerror(errno));
         close(fd);
         return 2;
     }

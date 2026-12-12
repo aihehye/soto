@@ -26,7 +26,7 @@ export interface MicCaptureSession {
 }
 
 const WORKLET_PROCESSOR_CODE = `
-class WisperPcmProcessor extends AudioWorkletProcessor {
+class SotoPcmProcessor extends AudioWorkletProcessor {
   process(inputs) {
     const input = inputs[0];
     if (input && input[0] && input[0].length > 0) {
@@ -38,7 +38,7 @@ class WisperPcmProcessor extends AudioWorkletProcessor {
     return true;
   }
 }
-registerProcessor('wisper-pcm-processor', WisperPcmProcessor);
+registerProcessor('soto-pcm-processor', SotoPcmProcessor);
 `;
 
 const SPEECH_RMS_THRESHOLD = 0.014;
@@ -667,7 +667,7 @@ async function createWarmPipeline(deviceId: string, micProfile: MicProfile): Pro
         blobUrl = URL.createObjectURL(blob);
         pipeline.blobUrl = blobUrl;
         await ctx.audioWorklet.addModule(blobUrl);
-        workletNode = new AudioWorkletNode(ctx, 'wisper-pcm-processor');
+        workletNode = new AudioWorkletNode(ctx, 'soto-pcm-processor');
         workletNode.port.onmessage = (ev: MessageEvent<Float32Array>) => {
           if (ev.data instanceof Float32Array) {
             handlePcmChunk(ev.data);

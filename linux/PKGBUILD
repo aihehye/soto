@@ -1,10 +1,12 @@
-pkgname=wisper-flow-local
+pkgname=soto
 pkgver=1.0.0
 pkgrel=1
 pkgdesc="Soto local voice typing with CPU and GPU speech recognition and native Omarchy/Hyprland integration"
 arch=('x86_64')
 url="https://github.com/aihehye/soto"
 license=('Apache-2.0')
+conflicts=('wisper-flow-local')
+replaces=('wisper-flow-local')
 depends=('wl-clipboard' 'pipewire' 'gtk3' 'nss' 'alsa-lib' 'vulkan-icd-loader')
 optdepends=(
   'hyprland: Native Hyprland / Omarchy HUD window rules and sendshortcut auto-paste'
@@ -23,20 +25,20 @@ build() {
   npm ci
   npm run generate:assets
   npm run build
-  gcc -O2 -Wall -Wextra -o linux/wisper-flow-ctl linux/wisper-flow-ctl.c
+  gcc -O2 -Wall -Wextra -o linux/soto-ctl linux/soto-ctl.c
 }
 
 package() {
   cd "${startdir}/.."
-  install -dm755 "${pkgdir}/usr/lib/wisper-flow"
-  cp -a dist package.json assets "${pkgdir}/usr/lib/wisper-flow/"
+  install -dm755 "${pkgdir}/usr/lib/soto"
+  cp -a dist package.json assets "${pkgdir}/usr/lib/soto/"
   if [ -d node_modules ]; then
-    cp -a node_modules "${pkgdir}/usr/lib/wisper-flow/"
+    cp -a node_modules "${pkgdir}/usr/lib/soto/"
   fi
 
-  install -Dm755 linux/wisper-flow.sh "${pkgdir}/usr/bin/wisper-flow"
-  install -Dm755 linux/wisper-flow-ctl "${pkgdir}/usr/bin/wisper-flow-ctl"
-  install -Dm644 linux/wisper-flow.desktop "${pkgdir}/usr/share/applications/wisper-flow.desktop"
-  install -Dm644 assets/icons/app.png "${pkgdir}/usr/share/icons/hicolor/256x256/apps/wisper-flow.png"
-  install -Dm644 linux/wisper-flow.service "${pkgdir}/usr/lib/systemd/user/wisper-flow.service"
+  install -Dm755 linux/soto.sh "${pkgdir}/usr/bin/soto"
+  install -Dm755 linux/soto-ctl "${pkgdir}/usr/bin/soto-ctl"
+  install -Dm644 linux/soto.desktop "${pkgdir}/usr/share/applications/soto.desktop"
+  install -Dm644 assets/icons/app.png "${pkgdir}/usr/share/icons/hicolor/256x256/apps/soto.png"
+  install -Dm644 linux/soto.service "${pkgdir}/usr/lib/systemd/user/soto.service"
 }

@@ -20,7 +20,7 @@ const {
 } = require('../src/main/platform/omarchy.ts') as typeof import('../src/main/platform/omarchy');
 
 function makeTempHome(): string {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'wisper-flow-omarchy-'));
+  return fs.mkdtempSync(path.join(os.tmpdir(), 'soto-omarchy-'));
 }
 
 describe('parseColorsToml', () => {
@@ -79,18 +79,18 @@ accent = #1e66f5
 describe('snippet generators', () => {
   it('generates Omarchy v4 Lua bindings with Alt_R and o.bind', () => {
     const lua = generateOmarchyLuaBindings();
-    assert.match(lua, /hl\.bind\("Alt_R", hl\.dsp\.exec_cmd\("wisper-flow-ctl ptt-start"\)\)/);
+    assert.match(lua, /hl\.bind\("Alt_R", hl\.dsp\.exec_cmd\("soto-ctl ptt-start"\)\)/);
     assert.match(
       lua,
-      /hl\.bind\("Alt_R", hl\.dsp\.exec_cmd\("wisper-flow-ctl ptt-stop"\), \{ release = true \}\)/
+      /hl\.bind\("Alt_R", hl\.dsp\.exec_cmd\("soto-ctl ptt-stop"\), \{ release = true \}\)/
     );
-    assert.match(lua, /o\.bind\("ALT \+ SPACE", "Toggle dictation", "wisper-flow-ctl toggle"\)/);
+    assert.match(lua, /o\.bind\("ALT \+ SPACE", "Toggle dictation", "soto-ctl toggle"\)/);
   });
 
   it('generates Omarchy v4 Lua window rule with no_initial_focus and without no_focus', () => {
     const rule = generateOmarchyLuaWindowRule();
     assert.match(rule, /o\.window\(/);
-    assert.match(rule, /class = "wisper-flow"/);
+    assert.match(rule, /class = "soto"/);
     assert.match(rule, /title = "Soto HUD"/);
     assert.match(rule, /float = true/);
     assert.match(rule, /pin = true/);
@@ -100,11 +100,12 @@ describe('snippet generators', () => {
 
   it('generates modern Hyprland v0.53+/Omarchy v3 conf snippet without deprecated windowrulev2', () => {
     const conf = generateOmarchyConfSnippet();
-    assert.match(conf, /bind = , Alt_R, exec, wisper-flow-ctl ptt-start/);
-    assert.match(conf, /bindr = , Alt_R, exec, wisper-flow-ctl ptt-stop/);
-    assert.match(conf, /bindd = ALT, SPACE, Toggle dictation, exec, wisper-flow-ctl toggle/);
+    assert.match(conf, /bind = , Alt_R, exec, soto-ctl ptt-start/);
+    assert.match(conf, /bindr = , Alt_R, exec, soto-ctl ptt-stop/);
+    assert.match(conf, /bindd = ALT, SPACE, Toggle dictation, exec, soto-ctl toggle/);
     assert.match(conf, /windowrule \{/);
-    assert.match(conf, /name = wisper-flow-hud/);
+    assert.match(conf, /name = soto-hud/);
+    assert.match(conf, /match:class = \^\(soto\)\$/);
     assert.match(conf, /no_initial_focus = on/);
     assert.equal(conf.toLowerCase().includes('windowrulev2'), false);
   });
@@ -120,18 +121,18 @@ describe('snippet generators', () => {
 describe('fenced block helpers', () => {
   it('upserts idempotently and removes hash-fenced blocks preserving user lines', () => {
     const original = '# User bindings\nbind = SUPER, Q, killactive\n';
-    const snippet = 'bind = , Alt_R, exec, wisper-flow-ctl ptt-start';
+    const snippet = 'bind = , Alt_R, exec, soto-ctl ptt-start';
 
     const once = upsertFencedBlock(original, snippet);
-    assert.ok(once.includes('# >>> wisper-flow-start'));
-    assert.ok(once.includes('# <<< wisper-flow-end'));
+    assert.ok(once.includes('# >>> soto-start'));
+    assert.ok(once.includes('# <<< soto-end'));
     assert.ok(once.includes('bind = SUPER, Q, killactive'));
 
     const twice = upsertFencedBlock(once, snippet);
     assert.equal(twice, once);
 
-    const updated = upsertFencedBlock(twice, 'bind = , F9, exec, wisper-flow-ctl ptt-start');
-    assert.ok(updated.includes('bind = , F9, exec, wisper-flow-ctl ptt-start'));
+    const updated = upsertFencedBlock(twice, 'bind = , F9, exec, soto-ctl ptt-start');
+    assert.ok(updated.includes('bind = , F9, exec, soto-ctl ptt-start'));
     assert.equal(updated.includes('Alt_R'), false);
 
     const removed = removeFencedBlock(updated);
@@ -143,8 +144,8 @@ describe('fenced block helpers', () => {
     const luaSnippet = generateOmarchyLuaWindowRule();
 
     const once = upsertFencedBlock(original, luaSnippet);
-    assert.ok(once.includes('-- >>> wisper-flow-start'));
-    assert.ok(once.includes('-- <<< wisper-flow-end'));
+    assert.ok(once.includes('-- >>> soto-start'));
+    assert.ok(once.includes('-- <<< soto-end'));
 
     const twice = upsertFencedBlock(once, luaSnippet);
     assert.equal(twice, once);
@@ -197,12 +198,12 @@ describe('applyOmarchySetup, detectOmarchyEnvironment, removeOmarchySetup', () =
       const hookContent = fs.readFileSync(path.join(hooksDir, 'theme-set'), 'utf8');
 
       assert.ok(bindingsContent.includes('o.bind("SUPER + RETURN"'));
-      assert.ok(bindingsContent.includes('-- >>> wisper-flow-start'));
+      assert.ok(bindingsContent.includes('-- >>> soto-start'));
       assert.ok(bindingsContent.includes('hl.bind("Alt_R"'));
       assert.ok(hyprContent.includes('o.setting("gaps_in", 4)'));
       assert.ok(hyprContent.includes('no_initial_focus = true'));
       assert.ok(hookContent.includes('echo "existing theme hook"'));
-      assert.ok(hookContent.includes('wisper-flow-ctl reload-theme'));
+      assert.ok(hookContent.includes('soto-ctl reload-theme'));
 
       const removed = await removeOmarchySetup(tempHome);
       assert.equal(removed.bindingsInstalled, false);
@@ -249,9 +250,9 @@ describe('applyOmarchySetup, detectOmarchyEnvironment, removeOmarchySetup', () =
       const bindingsContent = fs.readFileSync(path.join(hyprDir, 'bindings.conf'), 'utf8');
       const looknfeelContent = fs.readFileSync(path.join(hyprDir, 'looknfeel.conf'), 'utf8');
       assert.ok(bindingsContent.includes('bind = SUPER, Q, killactive'));
-      assert.ok(bindingsContent.includes('wisper-flow-ctl ptt-start'));
+      assert.ok(bindingsContent.includes('soto-ctl ptt-start'));
       assert.ok(looknfeelContent.includes('gaps_in = 5'));
-      assert.ok(looknfeelContent.includes('name = wisper-flow-hud'));
+      assert.ok(looknfeelContent.includes('name = soto-hud'));
       assert.equal(looknfeelContent.includes('windowrulev2'), false);
 
       const removed = await removeOmarchySetup(tempHome);
@@ -261,6 +262,52 @@ describe('applyOmarchySetup, detectOmarchyEnvironment, removeOmarchySetup', () =
 
       assert.equal(fs.readFileSync(path.join(hyprDir, 'bindings.conf'), 'utf8'), userBindings);
       assert.equal(fs.readFileSync(path.join(hyprDir, 'looknfeel.conf'), 'utf8'), userLooknfeel);
+    } finally {
+      fs.rmSync(tempHome, { recursive: true, force: true });
+    }
+  });
+
+  it('migrates legacy wisper-flow fenced blocks and theme-set hook cleanly on upgrade', async () => {
+    const tempHome = makeTempHome();
+    try {
+      const hyprDir = path.join(tempHome, '.config', 'hypr');
+      const hooksDir = path.join(tempHome, '.config', 'omarchy', 'hooks');
+      fs.mkdirSync(hyprDir, { recursive: true });
+      fs.mkdirSync(hooksDir, { recursive: true });
+
+      fs.writeFileSync(
+        path.join(hyprDir, 'bindings.lua'),
+        '-- user line\n\n-- >>> wisper-flow-start\nhl.bind("Alt_R", hl.dsp.exec_cmd("wisper-flow-ctl ptt-start"))\n-- <<< wisper-flow-end\n',
+        'utf8'
+      );
+      fs.writeFileSync(
+        path.join(hyprDir, 'hyprland.lua'),
+        '-- >>> wisper-flow-start\no.window({ class = "wisper-flow", title = "Soto HUD" }, { float = true })\n-- <<< wisper-flow-end\n',
+        'utf8'
+      );
+      fs.writeFileSync(
+        path.join(hooksDir, 'theme-set'),
+        '#!/usr/bin/env bash\necho "custom"\nwisper-flow-ctl reload-theme >/dev/null 2>&1 || true\n',
+        'utf8'
+      );
+
+      const applied = await applyOmarchySetup(tempHome);
+      assert.equal(applied.bindingsInstalled, true);
+      assert.equal(applied.windowRulesInstalled, true);
+      assert.equal(applied.themeHookInstalled, true);
+
+      const bindingsContent = fs.readFileSync(path.join(hyprDir, 'bindings.lua'), 'utf8');
+      const hyprContent = fs.readFileSync(path.join(hyprDir, 'hyprland.lua'), 'utf8');
+      const hookContent = fs.readFileSync(path.join(hooksDir, 'theme-set'), 'utf8');
+
+      assert.ok(bindingsContent.includes('-- >>> soto-start'));
+      assert.ok(bindingsContent.includes('soto-ctl ptt-start'));
+      assert.equal(bindingsContent.includes('wisper-flow'), false);
+      assert.ok(hyprContent.includes('class = "soto"'));
+      assert.equal(hyprContent.includes('wisper-flow'), false);
+      assert.ok(hookContent.includes('echo "custom"'));
+      assert.ok(hookContent.includes('soto-ctl reload-theme'));
+      assert.equal(hookContent.includes('wisper-flow-ctl'), false);
     } finally {
       fs.rmSync(tempHome, { recursive: true, force: true });
     }

@@ -440,7 +440,7 @@ function scorePhoneticMatch(
   }
 
   // Multi-word target where first OR last word is already a phonetic hit
-  // (e.g. "whisper flower" -> "Wisper Flow", "traffic card" -> "graphics card")
+  // (e.g. "D3 code" -> "T3Code", "traffic card" -> "graphics card")
   if (target.wordCount >= 2 && spanWords.length >= 2) {
     const firstSkel = toPhoneticSkeleton(spanWords[0]);
     if (firstSkel && firstSkel === target.firstWordSkeleton && skelSim >= 0.65) {
@@ -608,7 +608,7 @@ function applyPhoneticDictionaryMatching(
     let bestScore = 0;
     let bestSpanLen = 1;
 
-    // Try 2-word spans first (handles "D3 code" -> "T3Code", "baller plate" -> "boilerplate", "whisper flower" -> "Wisper Flow")
+    // Try 2-word spans first (handles "D3 code" -> "T3Code", "baller plate" -> "boilerplate", "traffic card" -> "graphics card")
     // only if there is no hard sentence punctuation between the two tokens.
     if (
       i + 1 < tokens.length &&

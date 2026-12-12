@@ -140,7 +140,7 @@ export const HomePage: React.FC<HomePageProps> = ({
 
   const loadHistory = useCallback(async (query: string) => {
     try {
-      const rows = await window.wisperHub?.listHistory({
+      const rows = await window.sotoHub?.listHistory({
         search: query.trim() || undefined,
         limit: 150,
       });
@@ -160,7 +160,7 @@ export const HomePage: React.FC<HomePageProps> = ({
   }, [loadHistory, search]);
 
   useEffect(() => {
-    const unsub = window.wisperHub?.onHistoryAdded((added) => {
+    const unsub = window.sotoHub?.onHistoryAdded((added) => {
       if (!added) return;
       if (search.trim()) {
         void loadHistory(search);
@@ -173,7 +173,7 @@ export const HomePage: React.FC<HomePageProps> = ({
 
   const handleCopy = async (id: string) => {
     try {
-      await window.wisperHub?.copyHistoryEntry(id);
+      await window.sotoHub?.copyHistoryEntry(id);
       setCopiedId(id);
       window.setTimeout(() => {
         setCopiedId((cur) => (cur === id ? null : cur));
@@ -183,14 +183,14 @@ export const HomePage: React.FC<HomePageProps> = ({
 
   const handleRepaste = async (id: string) => {
     try {
-      await window.wisperHub?.pasteHistoryEntry(id);
+      await window.sotoHub?.pasteHistoryEntry(id);
     } catch {}
   };
 
   const handleDelete = async (id: string) => {
     setEntries((prev) => prev.filter((e) => e.id !== id));
     try {
-      await window.wisperHub?.deleteHistory(id);
+      await window.sotoHub?.deleteHistory(id);
       onStatsChanged();
     } catch {
       void loadHistory(search);
@@ -201,7 +201,7 @@ export const HomePage: React.FC<HomePageProps> = ({
     setEntries([]);
     setConfirmClear(false);
     try {
-      await window.wisperHub?.clearHistory();
+      await window.sotoHub?.clearHistory();
       onStatsChanged();
     } catch {
       void loadHistory(search);
@@ -238,12 +238,12 @@ export const HomePage: React.FC<HomePageProps> = ({
     setQuickFixSaving(true);
     setQuickFixHint(null);
     try {
-      const existingList = await window.wisperHub?.listDictionary();
+      const existingList = await window.sotoHub?.listDictionary();
       for (const diff of diffs) {
         const existing = existingList?.find(
           (d) => d.phrase.trim().toLowerCase() === diff.phrase.toLowerCase(),
         );
-        await window.wisperHub?.upsertDictionary({
+        await window.sotoHub?.upsertDictionary({
           id: existing?.id,
           phrase: diff.phrase,
           replacement: diff.replacement,
@@ -252,7 +252,7 @@ export const HomePage: React.FC<HomePageProps> = ({
       }
       const cleanedCorrected = quickFixText.trim();
       if (cleanedCorrected) {
-        await window.wisperHub?.setHistoryCorrectedText(entryId, cleanedCorrected);
+        await window.sotoHub?.setHistoryCorrectedText(entryId, cleanedCorrected);
       }
       const first = diffs[0];
       const label =

@@ -30,7 +30,7 @@ function request(text: string, overrides: Partial<HexCleanupRequest> = {}): HexC
 }
 
 it('warms, serializes requests, and stops via the shutdown command', async () => {
-  const dir = await mkdtemp(path.join(tmpdir(), 'wisper-hex-test-'));
+  const dir = await mkdtemp(path.join(tmpdir(), 'soto-hex-test-'));
   const shutdownMarker = path.join(dir, 'shutdown');
   const runner = new HexCleanupRunner(() => ({ file: process.execPath, args: ['-e', fakeWorker, shutdownMarker] }));
   try {

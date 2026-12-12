@@ -391,7 +391,7 @@ export function extractCorrectionCandidates(
     return [];
   }
 
-  // Exact-case LCS on the located region so case fixes ("whisper flow" -> "Wisper Flow") are captured
+  // Exact-case LCS on the located region so case fixes ("soto" -> "Soto") are captured
   const pairs = lcsMatches(pTokens, region, false);
   const candidates: CorrectionCandidate[] = [];
 

@@ -187,16 +187,16 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     : hexStatus.downloadError ? 'Download failed'
     : !hexStatus.modelPresent ? 'Model needed'
     : !settings.neuralCleanupEnabled ? 'Off'
-    : { idle: 'Installed', starting: 'Starting', ready: 'Ready', unhealthy: 'Worker unavailable' }[hexStatus.worker];
+    : { idle: 'Standby', starting: 'Starting', ready: 'Ready', unhealthy: 'Worker unavailable' }[hexStatus.worker];
 
   const qwenBadge = !qwenStatus ? (qwenConnectionError ? 'Unavailable' : 'Checking')
     : !qwenStatus.runtimePresent ? 'llama-server missing'
     : !qwenStatus.modelPresent ? 'Model missing'
     : !settings.qwenCorrectorEnabled ? 'Off'
-    : { idle: 'Installed', starting: 'Starting', ready: 'Ready', unhealthy: 'Unavailable' }[qwenStatus.worker];
+    : { idle: 'Standby', starting: 'Starting', ready: 'Ready', unhealthy: 'Unavailable' }[qwenStatus.worker];
 
   useEffect(() => {
-    const hub = window.wisperHub;
+    const hub = window.sotoHub;
     if (activeTab !== 'cleanup' || !hub) return;
     let active = true;
     let receivedHex = false;
@@ -232,13 +232,13 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     const enumerated = await enumerateAudioInputs();
     setAudioDevices(enumerated);
     try {
-      await window.wisperHub?.setAudioDevices(enumerated);
+      await window.sotoHub?.setAudioDevices(enumerated);
     } catch {}
   }, []);
 
   const refreshSoundStatuses = useCallback(async () => {
     try {
-      const list = await window.wisperHub?.listSoundStatuses();
+      const list = await window.sotoHub?.listSoundStatuses();
       if (Array.isArray(list)) setSoundStatuses(list);
     } catch {}
   }, []);
@@ -265,7 +265,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         stopMonitorRef.current = null;
       }
       if (capturingField) {
-        void window.wisperHub?.captureShortcutStop().catch(() => {});
+        void window.sotoHub?.captureShortcutStop().catch(() => {});
       }
     };
   }, [capturingField]);
@@ -278,7 +278,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       const field = capturingField;
       setCapturingField(null);
       try {
-        await window.wisperHub?.captureShortcutStop();
+        await window.sotoHub?.captureShortcutStop();
       } catch {}
       await onUpdateSettings({
         shortcuts: {
@@ -288,7 +288,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       });
     };
 
-    const unsubCaptured = window.wisperHub?.onShortcutCaptured((payload) => {
+    const unsubCaptured = window.sotoHub?.onShortcutCaptured((payload) => {
       const shortcut = typeof payload === 'string' ? payload : payload?.shortcut;
       if (shortcut) {
         void finishCapture(shortcut);
@@ -300,7 +300,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       e.stopPropagation();
       if (e.key === 'Escape' && capturingField !== 'cancel') {
         setCapturingField(null);
-        void window.wisperHub?.captureShortcutStop().catch(() => {});
+        void window.sotoHub?.captureShortcutStop().catch(() => {});
         return;
       }
       const combo = formatKeyComboFromEvent(e);
@@ -319,14 +319,14 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const beginShortcutCapture = async (field: keyof ShortcutsConfig) => {
     setCapturingField(field);
     try {
-      await window.wisperHub?.captureShortcutStart(field);
+      await window.sotoHub?.captureShortcutStart(field);
     } catch {}
   };
 
   const cancelShortcutCapture = async () => {
     setCapturingField(null);
     try {
-      await window.wisperHub?.captureShortcutStop();
+      await window.sotoHub?.captureShortcutStop();
     } catch {}
   };
 
@@ -364,7 +364,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     setSmokeRunning(true);
     setSmokeResult(null);
     try {
-      const res = await window.wisperHub?.testModelSmoke();
+      const res = await window.sotoHub?.testModelSmoke();
       if (res) setSmokeResult(res);
     } catch (err) {
       setSmokeResult({
@@ -378,7 +378,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
   const handleBrowseSoundDir = async () => {
     try {
-      const selected = await window.wisperHub?.browseSoundDir();
+      const selected = await window.sotoHub?.browseSoundDir();
       if (selected) {
         await onUpdateSettings({ customSoundDir: selected });
         await refreshSoundStatuses();
@@ -762,7 +762,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     type="button"
                     className="btn btn-primary btn-sm"
                     disabled={activeModel?.state === 'downloading'}
-                    onClick={() => void window.wisperHub?.downloadModel()}
+                    onClick={() => void window.sotoHub?.downloadModel()}
                   >
                     <Download size={13} />
                     <span>{isCohere ? 'Download Model' : 'Download Model & Runtime'}</span>
@@ -771,7 +771,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 <button
                   type="button"
                   className="btn btn-sm"
-                  onClick={() => void window.wisperHub?.restartModel()}
+                  onClick={() => void window.sotoHub?.restartModel()}
                 >
                   <RefreshCw size={13} />
                   <span>Restart Engine</span>
@@ -1204,7 +1204,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                       type="button"
                       className="btn btn-sm"
                       disabled={!settings.enableSounds}
-                      onClick={() => void window.wisperHub?.playSoundPreview(slot)}
+                      onClick={() => void window.sotoHub?.playSoundPreview(slot)}
                     >
                       <Volume2 size={13} />
                       <span>Play</span>
@@ -1285,7 +1285,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   disabled={!!hexProgress}
                   onClick={() => {
                     setHexConnectionError('');
-                    void window.wisperHub?.downloadHexCleanupModel().catch(() => {
+                    void window.sotoHub?.downloadHexCleanupModel().catch(() => {
                       setHexConnectionError('Could not start the model download.');
                     });
                   }}
@@ -1517,7 +1517,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   onClick={async () => {
                     setOmarchyBusy(true);
                     try {
-                      const next = await window.wisperHub?.applyOmarchySetup();
+                      const next = await window.sotoHub?.applyOmarchySetup();
                       if (next) onOmarchyUpdated(next);
                     } finally {
                       setOmarchyBusy(false);
@@ -1533,7 +1533,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   onClick={async () => {
                     setOmarchyBusy(true);
                     try {
-                      const next = await window.wisperHub?.removeOmarchySetup();
+                      const next = await window.sotoHub?.removeOmarchySetup();
                       if (next) onOmarchyUpdated(next);
                     } finally {
                       setOmarchyBusy(false);
@@ -1550,7 +1550,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   onClick={async () => {
                     setOmarchyBusy(true);
                     try {
-                      const next = await window.wisperHub?.refreshOmarchy();
+                      const next = await window.sotoHub?.refreshOmarchy();
                       if (next) onOmarchyUpdated(next);
                     } finally {
                       setOmarchyBusy(false);

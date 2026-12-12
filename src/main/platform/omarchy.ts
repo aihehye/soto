@@ -12,12 +12,18 @@ import type {
 
 const execFileAsync = promisify(execFile);
 
-const HASH_START = '# >>> wisper-flow-start';
-const HASH_END = '# <<< wisper-flow-end';
-const LUA_START = '-- >>> wisper-flow-start';
-const LUA_END = '-- <<< wisper-flow-end';
+const HASH_START = '# >>> soto-start';
+const HASH_END = '# <<< soto-end';
+const LUA_START = '-- >>> soto-start';
+const LUA_END = '-- <<< soto-end';
 
-const RELOAD_THEME_CMD = 'wisper-flow-ctl reload-theme >/dev/null 2>&1 || true';
+const LEGACY_HASH_START = '# >>> wisper-flow-start';
+const LEGACY_HASH_END = '# <<< wisper-flow-end';
+const LEGACY_LUA_START = '-- >>> wisper-flow-start';
+const LEGACY_LUA_END = '-- <<< wisper-flow-end';
+
+const RELOAD_THEME_CMD = 'soto-ctl reload-theme >/dev/null 2>&1 || true';
+const LEGACY_RELOAD_THEME_TOKEN = 'wisper-flow-ctl reload-theme';
 
 const DEFAULT_LINUX_SHORTCUTS: ShortcutsConfig = {
   pushToTalk: 'RightAlt',
@@ -222,20 +228,20 @@ export function generateOmarchyLuaBindings(shortcuts?: Partial<ShortcutsConfig>)
 
   return [
     `-- Push-to-talk (hold ${pttKey} to dictate, release to paste)`,
-    `hl.bind("${pttKey}", hl.dsp.exec_cmd("wisper-flow-ctl ptt-start"))`,
-    `hl.bind("${pttKey}", hl.dsp.exec_cmd("wisper-flow-ctl ptt-stop"), { release = true })`,
+    `hl.bind("${pttKey}", hl.dsp.exec_cmd("soto-ctl ptt-start"))`,
+    `hl.bind("${pttKey}", hl.dsp.exec_cmd("soto-ctl ptt-stop"), { release = true })`,
     '',
     '-- Hands-free toggle & clipboard shortcuts',
-    `o.bind("${formatLuaCombo(handsFree)}", "Toggle dictation", "wisper-flow-ctl toggle")`,
-    `o.bind("${formatLuaCombo(pasteLast)}", "Paste last dictation", "wisper-flow-ctl paste-last")`,
-    `o.bind("${formatLuaCombo(copyLast)}", "Copy last dictation", "wisper-flow-ctl copy-last")`,
+    `o.bind("${formatLuaCombo(handsFree)}", "Toggle dictation", "soto-ctl toggle")`,
+    `o.bind("${formatLuaCombo(pasteLast)}", "Paste last dictation", "soto-ctl paste-last")`,
+    `o.bind("${formatLuaCombo(copyLast)}", "Copy last dictation", "soto-ctl copy-last")`,
   ].join('\n');
 }
 
 export function generateOmarchyLuaWindowRule(): string {
   return [
     '-- Soto floating HUD pill (stays clickable, never steals focus)',
-    'o.window({ class = "wisper-flow", title = "Soto HUD" }, { float = true, pin = true, no_initial_focus = true, no_shadow = true, no_blur = true, border_size = 0, move = { "(monitor_w-window_w)/2", "monitor_h-window_h-48" } })',
+    'o.window({ class = "soto", title = "Soto HUD" }, { float = true, pin = true, no_initial_focus = true, no_shadow = true, no_blur = true, border_size = 0, move = { "(monitor_w-window_w)/2", "monitor_h-window_h-48" } })',
   ].join('\n');
 }
 
@@ -250,11 +256,11 @@ export function generateOmarchyConfBindings(shortcuts?: Partial<ShortcutsConfig>
 
   return [
     '# Push-to-talk & hands-free dictation',
-    `bind = ${pttPrefix}, exec, wisper-flow-ctl ptt-start`,
-    `bindr = ${pttPrefix}, exec, wisper-flow-ctl ptt-stop`,
-    `bindd = ${formatConfBindPrefix(handsFree)}, Toggle dictation, exec, wisper-flow-ctl toggle`,
-    `bindd = ${formatConfBindPrefix(pasteLast)}, Paste last dictation, exec, wisper-flow-ctl paste-last`,
-    `bindd = ${formatConfBindPrefix(copyLast)}, Copy last dictation, exec, wisper-flow-ctl copy-last`,
+    `bind = ${pttPrefix}, exec, soto-ctl ptt-start`,
+    `bindr = ${pttPrefix}, exec, soto-ctl ptt-stop`,
+    `bindd = ${formatConfBindPrefix(handsFree)}, Toggle dictation, exec, soto-ctl toggle`,
+    `bindd = ${formatConfBindPrefix(pasteLast)}, Paste last dictation, exec, soto-ctl paste-last`,
+    `bindd = ${formatConfBindPrefix(copyLast)}, Copy last dictation, exec, soto-ctl copy-last`,
   ].join('\n');
 }
 
@@ -262,8 +268,8 @@ export function generateOmarchyConfWindowRule(): string {
   return [
     '# Soto HUD window rule (Hyprland 0.53+ block syntax)',
     'windowrule {',
-    '  name = wisper-flow-hud',
-    '  match:class = ^(wisper-flow)$',
+    '  name = soto-hud',
+    '  match:class = ^(soto)$',
     '  match:title = ^(Soto HUD)$',
     '  float = on',
     '  pin = on',
@@ -295,8 +301,8 @@ export function generateOmarchySnippets(shortcuts?: Partial<ShortcutsConfig>): {
 
 function detectFenceStyle(existingContent: string, snippet: string, explicit?: 'hash' | 'lua'): 'hash' | 'lua' {
   if (explicit) return explicit;
-  if (existingContent.includes(LUA_START)) return 'lua';
-  if (existingContent.includes(HASH_START)) return 'hash';
+  if (existingContent.includes(LUA_START) || existingContent.includes(LEGACY_LUA_START)) return 'lua';
+  if (existingContent.includes(HASH_START) || existingContent.includes(LEGACY_HASH_START)) return 'hash';
   if (/^\s*--/m.test(snippet) || /\b(hl\.bind|o\.bind|o\.window)\b/.test(snippet)) {
     return 'lua';
   }
@@ -307,6 +313,21 @@ function escapeRegExp(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+function stripLegacyFencedBlocks(content: string): string {
+  let updated = content;
+  for (const [startMarker, endMarker] of [
+    [LEGACY_LUA_START, LEGACY_LUA_END],
+    [LEGACY_HASH_START, LEGACY_HASH_END],
+  ] as const) {
+    const pattern = new RegExp(
+      `\\r?\\n?${escapeRegExp(startMarker)}[\\s\\S]*?${escapeRegExp(endMarker)}\\r?\\n?`,
+      'g'
+    );
+    updated = updated.replace(pattern, '\n');
+  }
+  return updated.replace(/\n{3,}/g, '\n\n');
+}
+
 export function upsertFencedBlock(
   existingContent: string,
   snippet: string,
@@ -315,6 +336,8 @@ export function upsertFencedBlock(
   const resolvedStyle = detectFenceStyle(existingContent, snippet, style);
   const startMarker = resolvedStyle === 'lua' ? LUA_START : HASH_START;
   const endMarker = resolvedStyle === 'lua' ? LUA_END : HASH_END;
+  const legacyStart = resolvedStyle === 'lua' ? LEGACY_LUA_START : LEGACY_HASH_START;
+  const legacyEnd = resolvedStyle === 'lua' ? LEGACY_LUA_END : LEGACY_HASH_END;
   const block = `${startMarker}\n${snippet.trim()}\n${endMarker}`;
 
   const pattern = new RegExp(
@@ -323,15 +346,26 @@ export function upsertFencedBlock(
   );
 
   if (pattern.test(existingContent)) {
-    const replaced = existingContent.replace(pattern, () => block);
+    const cleaned = stripLegacyFencedBlocks(existingContent);
+    const replaced = cleaned.replace(pattern, () => block);
     return replaced.endsWith('\n') ? replaced : `${replaced}\n`;
   }
 
-  const trimmedExisting = existingContent.replace(/\s+$/, '');
-  if (!trimmedExisting) {
+  const legacyPattern = new RegExp(
+    `${escapeRegExp(legacyStart)}[\\s\\S]*?${escapeRegExp(legacyEnd)}`,
+    'm'
+  );
+  if (legacyPattern.test(existingContent)) {
+    const replaced = existingContent.replace(legacyPattern, () => block);
+    const cleaned = stripLegacyFencedBlocks(replaced);
+    return cleaned.endsWith('\n') ? cleaned : `${cleaned}\n`;
+  }
+
+  const cleanedExisting = stripLegacyFencedBlocks(existingContent).replace(/\s+$/, '');
+  if (!cleanedExisting) {
     return `${block}\n`;
   }
-  return `${trimmedExisting}\n\n${block}\n`;
+  return `${cleanedExisting}\n\n${block}\n`;
 }
 
 export function removeFencedBlock(existingContent: string): string {
@@ -339,6 +373,8 @@ export function removeFencedBlock(existingContent: string): string {
   for (const [startMarker, endMarker] of [
     [LUA_START, LUA_END],
     [HASH_START, HASH_END],
+    [LEGACY_LUA_START, LEGACY_LUA_END],
+    [LEGACY_HASH_START, LEGACY_HASH_END],
   ] as const) {
     const pattern = new RegExp(
       `\\r?\\n?${escapeRegExp(startMarker)}[\\s\\S]*?${escapeRegExp(endMarker)}\\r?\\n?`,
@@ -380,7 +416,7 @@ function hasWindowRuleInFence(filePath: string): boolean {
   const content = readTextSafe(filePath);
   if (!content) return false;
   if (!hasFencedBlock(filePath)) return false;
-  return content.includes('Soto HUD') || content.includes('wisper-flow-hud');
+  return content.includes('Soto HUD') || content.includes('soto-hud');
 }
 
 export function resolveOmarchyThemeTomlPath(homeDir?: string): string | null {
@@ -467,7 +503,7 @@ export async function detectOmarchyEnvironment(homeDir?: string): Promise<Omarch
 
   const themeHookPath = path.join(omarchyConfigDir, 'hooks', 'theme-set');
   const themeHookContent = readTextSafe(themeHookPath);
-  const themeHookInstalled = themeHookContent.includes('wisper-flow-ctl reload-theme');
+  const themeHookInstalled = themeHookContent.includes('soto-ctl reload-theme');
 
   const bindingsInstalled = hasFencedBlock(bindingsFile);
   const windowRulesInstalled = hasWindowRuleInFence(windowRulesFile);
@@ -568,9 +604,18 @@ export async function applyOmarchySetup(
   const existingHook = readTextSafe(hookPath);
   if (!existingHook) {
     fs.writeFileSync(hookPath, `#!/usr/bin/env bash\n${RELOAD_THEME_CMD}\n`, 'utf8');
-  } else if (!existingHook.includes('wisper-flow-ctl reload-theme')) {
-    const trimmed = existingHook.replace(/\s+$/, '');
-    fs.writeFileSync(hookPath, `${trimmed}\n${RELOAD_THEME_CMD}\n`, 'utf8');
+  } else {
+    const cleanedLines = existingHook
+      .split(/\r?\n/)
+      .filter((line) => !line.includes(LEGACY_RELOAD_THEME_TOKEN));
+    const cleanedHook = cleanedLines.join('\n').replace(/\n{3,}/g, '\n\n').replace(/\s+$/, '');
+    if (!cleanedHook) {
+      fs.writeFileSync(hookPath, `#!/usr/bin/env bash\n${RELOAD_THEME_CMD}\n`, 'utf8');
+    } else if (!cleanedHook.includes('soto-ctl reload-theme')) {
+      fs.writeFileSync(hookPath, `${cleanedHook}\n${RELOAD_THEME_CMD}\n`, 'utf8');
+    } else if (cleanedHook !== existingHook.replace(/\s+$/, '')) {
+      fs.writeFileSync(hookPath, `${cleanedHook}\n`, 'utf8');
+    }
   }
 
   try {
@@ -604,10 +649,10 @@ export async function removeOmarchySetup(homeDir?: string): Promise<OmarchyEnvir
   const hookPath = path.join(home, '.config', 'omarchy', 'hooks', 'theme-set');
   if (fileExists(hookPath)) {
     const existingHook = readTextSafe(hookPath);
-    if (existingHook.includes('wisper-flow-ctl reload-theme')) {
+    if (existingHook.includes('soto-ctl reload-theme') || existingHook.includes(LEGACY_RELOAD_THEME_TOKEN)) {
       const cleanedLines = existingHook
         .split(/\r?\n/)
-        .filter((line) => !line.includes('wisper-flow-ctl reload-theme'));
+        .filter((line) => !line.includes('soto-ctl reload-theme') && !line.includes(LEGACY_RELOAD_THEME_TOKEN));
       const joined = cleanedLines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
       fs.writeFileSync(hookPath, joined ? `${joined}\n` : '', 'utf8');
     }

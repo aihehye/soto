@@ -3,13 +3,13 @@ set -eu
 
 CMD="${1:-}"
 if [ -z "$CMD" ]; then
-  echo "Usage: wisper-flow-ctl <ptt-start|ptt-stop|toggle|cancel|paste-last|copy-last|show-hub|toggle-hud|reload-theme|status>" >&2
+  echo "Usage: soto-ctl <ptt-start|ptt-stop|toggle|cancel|paste-last|copy-last|show-hub|toggle-hud|reload-theme|status>" >&2
   exit 1
 fi
 
-SOCK="${XDG_RUNTIME_DIR:-/tmp}/wisper-flow.sock"
+SOCK="${XDG_RUNTIME_DIR:-/tmp}/soto.sock"
 if [ ! -S "$SOCK" ]; then
-  echo "wisper-flow daemon not running ($SOCK)" >&2
+  echo "soto daemon not running ($SOCK)" >&2
   exit 2
 fi
 
@@ -33,6 +33,6 @@ except Exception:
 s.close()
 ' "$CMD"
 else
-  echo "Need socat or python3 installed for wisper-flow-ctl fallback" >&2
+  echo "Need socat or python3 installed for soto-ctl fallback" >&2
   exit 3
 fi

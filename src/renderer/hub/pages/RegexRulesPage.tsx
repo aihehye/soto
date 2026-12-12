@@ -98,7 +98,7 @@ export const RegexRulesPage: React.FC = () => {
 
   const loadRules = useCallback(async () => {
     try {
-      const list = await window.wisperHub?.listRegexRules();
+      const list = await window.sotoHub?.listRegexRules();
       if (Array.isArray(list)) {
         setRules([...list].sort((a, b) => a.sortOrder - b.sortOrder));
       }
@@ -111,7 +111,7 @@ export const RegexRulesPage: React.FC = () => {
 
   const runPipelineTest = useCallback(async (input: string, app: string) => {
     try {
-      const res = await window.wisperHub?.testPipeline(input, app.trim() || undefined);
+      const res = await window.sotoHub?.testPipeline(input, app.trim() || undefined);
       if (res) setTrace(res);
     } catch {}
   }, []);
@@ -151,7 +151,7 @@ export const RegexRulesPage: React.FC = () => {
     setSaving(true);
     try {
       const existing = editingId ? rules.find((r) => r.id === editingId) : undefined;
-      await window.wisperHub?.upsertRegexRule({
+      await window.sotoHub?.upsertRegexRule({
         ...(existing || {}),
         id: editingId ?? undefined,
         name: name.trim(),
@@ -181,7 +181,7 @@ export const RegexRulesPage: React.FC = () => {
       prev.map((r) => (r.id === rule.id ? { ...r, enabled: !r.enabled } : r)),
     );
     try {
-      await window.wisperHub?.upsertRegexRule({ ...rule, enabled: !rule.enabled });
+      await window.sotoHub?.upsertRegexRule({ ...rule, enabled: !rule.enabled });
       await loadRules();
     } catch {
       await loadRules();
@@ -192,7 +192,7 @@ export const RegexRulesPage: React.FC = () => {
     setRules((prev) => prev.filter((r) => r.id !== id));
     if (editingId === id) resetForm();
     try {
-      await window.wisperHub?.deleteRegexRule(id);
+      await window.sotoHub?.deleteRegexRule(id);
     } catch {
       await loadRules();
     }
@@ -206,7 +206,7 @@ export const RegexRulesPage: React.FC = () => {
     reordered.splice(targetIndex, 0, moved);
     setRules(reordered);
     try {
-      const updated = await window.wisperHub?.reorderRegexRules(reordered.map((r) => r.id));
+      const updated = await window.sotoHub?.reorderRegexRules(reordered.map((r) => r.id));
       if (Array.isArray(updated)) {
         setRules([...updated].sort((a, b) => a.sortOrder - b.sortOrder));
       }
@@ -229,7 +229,7 @@ export const RegexRulesPage: React.FC = () => {
 
     setSaving(true);
     try {
-      await window.wisperHub?.upsertRegexRule({
+      await window.sotoHub?.upsertRegexRule({
         name: preset.name,
         pattern: preset.pattern,
         flags: preset.flags,
@@ -263,7 +263,7 @@ export const RegexRulesPage: React.FC = () => {
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = 'wisper-flow-regex-rules.json';
+    link.download = 'soto-regex-rules.json';
     link.click();
     URL.revokeObjectURL(url);
     showStatus(`Exported ${rules.length} regex rules.`);
@@ -352,7 +352,7 @@ export const RegexRulesPage: React.FC = () => {
       setSaving(true);
       try {
         for (const item of toImport) {
-          await window.wisperHub?.upsertRegexRule(item);
+          await window.sotoHub?.upsertRegexRule(item);
         }
         await loadRules();
         showStatus(

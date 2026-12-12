@@ -56,7 +56,7 @@ Made by **Hemanth**.
 
 Omarchy uses Wayland + Hyprland + PipeWire. Soto integrates cleanly without root privileges or keyloggers:
 
-- **Hold-to-Talk**: Hyprland `bind`/`bindr` invokes the tiny C socket trigger `wisper-flow-ctl` (`<2 ms`) talking to `$XDG_RUNTIME_DIR/wisper-flow.sock`.
+- **Hold-to-Talk**: Hyprland `bind`/`bindr` invokes the tiny C socket trigger `soto-ctl` (`<2 ms`) talking to `$XDG_RUNTIME_DIR/soto.sock`.
 - **Floating Pill**: Hyprland window rules enforce `float`, `pin`, `no_initial_focus`, `no_shadow`, `no_blur`, and bottom-center placement (without disabling clicks on Hands-Free buttons).
 - **Auto-Paste**: Uses `wl-copy` + `hyprctl dispatch sendshortcut` (`CTRL SHIFT, v` in terminals like `foot`/`ghostty`/`alacritty`/`kitty`, `CTRL, v` in GUI apps), with `wtype` / `ydotool` / `xdotool` fallbacks.
 - **Live Omarchy Theme Sync**: Watches `~/.config/omarchy/current/theme/colors.toml` (and `~/.local/state/omarchy/current/theme/colors.toml`) + installs a `theme-set` hook.
@@ -69,7 +69,7 @@ chmod +x linux/install-omarchy.sh
 
 Or configure Hyprland bindings & rules from the CLI at any time:
 ```bash
-wisper-flow --setup-omarchy
+soto --setup-omarchy
 ```
 
 Or build an Arch package from `linux/PKGBUILD`:

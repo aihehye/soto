@@ -68,7 +68,7 @@ function subscribe<T>(channel: string, handler: (payload: T) => void): () => voi
   };
 }
 
-export const wisperHubApi = {
+export const sotoHubApi = {
   // Settings
   getSettings: (): Promise<AppSettings> => ipcRenderer.invoke(IPC.SETTINGS_GET),
   updateSettings: (patch: Partial<AppSettings>): Promise<AppSettings> =>
@@ -181,12 +181,12 @@ export const wisperHubApi = {
     subscribe<void>(IPC.DICTIONARY_SUGGESTIONS_UPDATED, () => cb()),
 };
 
-export type WisperHubApi = typeof wisperHubApi;
+export type SotoHubApi = typeof sotoHubApi;
 
 declare global {
   interface Window {
-    wisperHub: WisperHubApi;
+    sotoHub: SotoHubApi;
   }
 }
 
-contextBridge.exposeInMainWorld('wisperHub', wisperHubApi);
+contextBridge.exposeInMainWorld('sotoHub', sotoHubApi);

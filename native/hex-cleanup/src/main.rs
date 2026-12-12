@@ -21,7 +21,7 @@ fn model_dir() -> Result<PathBuf, String> {
     {
         return Ok(dir.into());
     }
-    Err("usage: wisper-hex-cleanup --model-dir <dir>".into())
+    Err("usage: soto-hex-cleanup --model-dir <dir>".into())
 }
 
 fn run() -> Result<(), String> {
@@ -52,7 +52,7 @@ fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("wisper-hex-cleanup: {error}");
+            eprintln!("soto-hex-cleanup: {error}");
             ExitCode::FAILURE
         }
     }

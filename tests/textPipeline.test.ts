@@ -288,7 +288,7 @@ describe('runTextPipeline', () => {
       makeDict('d6', 'regex', 'regex'),
       makeDict('d7', 'boilerplate', 'boilerplate'),
       makeDict('d8', 'graphics card', 'graphics card'),
-      makeDict('d9', 'wisper flow', 'Wisper Flow'),
+      makeDict('d9', 'claude code', 'Claude Code'),
       makeDict('d10', 'subagent', 'subagent'),
       makeDict('d11', 'colab', 'Colab'),
     ];
@@ -308,7 +308,7 @@ describe('runTextPipeline', () => {
     assert.equal(runPhonetic('Switch to Stoornet or high cube.'), 'Switch to Sonnet or Haiku.');
     assert.equal(runPhonetic('Fix the tree checks in baller plate.'), 'Fix the regex in boilerplate.');
     assert.equal(runPhonetic('My traffic card is fast.'), 'My graphics card is fast.');
-    assert.equal(runPhonetic('Try whisper flower and whisper float and whisper through.'), 'Try Wisper Flow and Wisper Flow and Wisper Flow.');
+    assert.equal(runPhonetic('Try cloud coat and clawed code.'), 'Try Claude Code and Claude Code.');
     assert.equal(runPhonetic('Spawn a sub-agent or such patient in collab.'), 'Spawn a subagent or subagent in Colab.');
 
     // Active window title contextTerms matching (not in dictionary)
@@ -333,7 +333,7 @@ describe('runTextPipeline', () => {
       makeDict('d5', 'flash', 'Flash'),
       makeDict('d6', 'neon', 'Neon'),
       makeDict('d7', 'regex', 'regex'),
-      makeDict('d8', 'wisper flow', 'Wisper Flow'),
+      makeDict('d8', 'soto app', 'Soto App'),
     ];
 
     const runPhonetic = (text: string, contextTerms?: string[]) =>

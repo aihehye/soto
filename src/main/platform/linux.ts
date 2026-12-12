@@ -138,7 +138,7 @@ export class LinuxBridge implements PlatformBridge {
   private handlers: PlatformEventHandlers | null = null;
   private shortcuts: ShortcutsConfig | null = null;
   private server: net.Server | null = null;
-  private socketPath = path.join(process.env.XDG_RUNTIME_DIR || os.tmpdir(), 'wisper-flow.sock');
+  private socketPath = path.join(process.env.XDG_RUNTIME_DIR || os.tmpdir(), 'soto.sock');
   private unwatchTheme: (() => void) | null = null;
   private mutedSinkInputIds = new Set<string>();
   private pausedLinuxMedia = false;
@@ -158,6 +158,14 @@ export class LinuxBridge implements PlatformBridge {
   }
 
   private async startSocketServer(): Promise<void> {
+    const legacySocketPath = path.join(path.dirname(this.socketPath), 'wisper-flow.sock');
+    try {
+      if (fs.existsSync(legacySocketPath)) {
+        fs.unlinkSync(legacySocketPath);
+      }
+    } catch {
+      // Ignore stale legacy socket cleanup errors
+    }
     try {
       if (fs.existsSync(this.socketPath)) {
         fs.unlinkSync(this.socketPath);
@@ -609,7 +617,7 @@ export class LinuxBridge implements PlatformBridge {
       }
     };
 
-    const sentinel = `__WISPER_FIX_SENTINEL_${Date.now()}__`;
+    const sentinel = `__SOTO_FIX_SENTINEL_${Date.now()}__`;
     await this.copyText(sentinel);
     await delay(30);
     if (!(await sendCtrlKey('a'))) {

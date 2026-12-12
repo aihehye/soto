@@ -26,7 +26,7 @@ import type { HexCleanupRequest } from '../src/main/pipeline/hexCleanupRunner';
 import type { HistoryEntry, HudPayload, ModelStatus, OmarchyEnvironment, SoundSlot } from '../src/shared/types';
 
 function createTempDir(): string {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'wisper-qwen-test-'));
+  return fs.mkdtempSync(path.join(os.tmpdir(), 'soto-qwen-test-'));
 }
 
 function createStateMachineHarness(opts?: {
@@ -37,7 +37,7 @@ function createStateMachineHarness(opts?: {
   qwenCorrector?: (req: QwenCorrectorRequest) => Promise<string>;
 }) {
   const dir = createTempDir();
-  const db = new AppDatabase(path.join(dir, 'wisper.sqlite'), 'win32');
+  const db = new AppDatabase(path.join(dir, 'flow.sqlite'), 'win32');
   const hudEvents: HudPayload[] = [];
   const recordCommands: Array<{ action: 'start' | 'stop' | 'cancel'; sessionId: string }> = [];
   const sounds: SoundSlot[] = [];
@@ -54,7 +54,7 @@ function createStateMachineHarness(opts?: {
     async stopShortcutCapture() {},
     async getForegroundApp() {
       if (opts?.getForegroundApp) return opts.getForegroundApp();
-      return { processName: 'Code.exe', title: 'stateMachine.ts - WisperFlow', isTerminal: false };
+      return { processName: 'Code.exe', title: 'stateMachine.ts - Soto', isTerminal: false };
     },
     async pasteText(pasteOpts) {
       pasteCalls.push(pasteOpts);
@@ -181,10 +181,10 @@ describe('Qwen3.5 2B Corrector eligibility, vocabulary & guardrails', () => {
   });
 
   it('selects relevant vocabulary and builds strict non-thinking prompt messages', () => {
-    const vocab = ['pytest', 'Wisper Flow', 'UI', 'Kubernetes', 'pytest', 'Antigravity'];
-    const selected = selectRelevantVocabulary('run pie test in wisper flow', vocab, 3);
+    const vocab = ['pytest', 'Soto App', 'UI', 'Kubernetes', 'pytest', 'Antigravity'];
+    const selected = selectRelevantVocabulary('run pie test in soto app', vocab, 3);
     assert.ok(selected.includes('pytest'));
-    assert.ok(selected.includes('Wisper Flow'));
+    assert.ok(selected.includes('Soto App'));
     assert.ok(!selected.includes('UI'));
     assert.equal(selected.length, 3);
 
@@ -196,8 +196,8 @@ describe('Qwen3.5 2B Corrector eligibility, vocabulary & guardrails', () => {
     assert.match(messages[0].content, /\nVocabulary: pytest$/);
     assert.equal(messages[1].content, 'Context vocabulary: T3Code\nTranscript: run pie test');
 
-    const cachedOnly = buildQwenCorrectorMessages('run pie test', ['Wisper Flow', 'pytest']);
-    assert.match(cachedOnly[0].content, /\nVocabulary: pytest, Wisper Flow$/);
+    const cachedOnly = buildQwenCorrectorMessages('run pie test', ['Soto App', 'pytest']);
+    assert.match(cachedOnly[0].content, /\nVocabulary: pytest, Soto App$/);
     assert.equal(cachedOnly[1].content, 'Transcript: run pie test');
   });
 
@@ -421,7 +421,7 @@ describe('DictationStateMachine Qwen3.5 2B end-to-end integration', () => {
   it('runs Qwen when enabled, avoids double dictionary corrections, and skips exact snippets & verbatim', async () => {
     const qwenRequests: QwenCorrectorRequest[] = [];
     const h = createStateMachineHarness({
-      asrText: 'open whisper flow and check pie test for my sig',
+      asrText: 'open so toe and check pie test for my sig',
       qwenCorrector: async (req) => {
         qwenRequests.push(req);
         return req.text.replace('pie test', 'pytest');
@@ -429,21 +429,21 @@ describe('DictationStateMachine Qwen3.5 2B end-to-end integration', () => {
     });
     try {
       h.db.updateSettings({ qwenCorrectorEnabled: true });
-      h.db.upsertDictionary({ phrase: 'whisper flow', replacement: 'Wisper Flow', enabled: true });
+      h.db.upsertDictionary({ phrase: 'so toe', replacement: 'Soto', enabled: true });
       h.db.upsertDictionary({ phrase: 'pytest', replacement: null, enabled: true });
       h.db.upsertSnippet({ trigger: 'my sig', expansion: '— Maniteja', exactOnly: false, enabled: true });
       h.db.upsertSnippet({ trigger: 'standup link', expansion: 'https://meet.example/standup', exactOnly: true, enabled: true });
 
       await h.runDictation();
       assert.equal(qwenRequests.length, 1);
-      // Exact dictionary replacement ran BEFORE Qwen so Qwen saw canonical "Wisper Flow"
-      assert.match(qwenRequests[0].text, /Wisper Flow/);
+      // Exact dictionary replacement ran BEFORE Qwen so Qwen saw canonical "Soto"
+      assert.match(qwenRequests[0].text, /Soto/);
       assert.ok(qwenRequests[0].vocabularyTerms.includes('pytest'));
       assert.ok(qwenRequests[0].protectedTerms?.includes('my sig'));
       // Inline snippet expanded cleanly after Qwen
-      assert.equal(h.pasteCalls[0].text, 'open Wisper Flow and check pytest for — Maniteja');
+      assert.equal(h.pasteCalls[0].text, 'open Soto and check pytest for — Maniteja');
       // Dictionary usage incremented once (not double-applied)
-      const dict = h.db.listDictionary().find((d) => d.phrase === 'whisper flow');
+      const dict = h.db.listDictionary().find((d) => d.phrase === 'so toe');
       assert.equal(dict?.frequencyUsed, 1);
 
       // Verbatim mode skips Qwen
@@ -545,7 +545,7 @@ describe('DictationStateMachine Qwen3.5 2B end-to-end integration', () => {
   it('runs Hex then Qwen cleanly without double dictionary replacement and falls back on Qwen failure', async () => {
     const order: string[] = [];
     const h = createStateMachineHarness({
-      asrText: 'um check whisper flow results',
+      asrText: 'um check so toe results',
       neuralCleanup: async (req) => {
         order.push(`hex:${req.text}`);
         return req.text.replace(/^um\s+/i, '');
@@ -557,13 +557,13 @@ describe('DictationStateMachine Qwen3.5 2B end-to-end integration', () => {
     });
     try {
       h.db.updateSettings({ neuralCleanupEnabled: true, qwenCorrectorEnabled: true });
-      h.db.upsertDictionary({ phrase: 'whisper flow', replacement: 'Wisper Flow', enabled: true });
+      h.db.upsertDictionary({ phrase: 'so toe', replacement: 'Soto', enabled: true });
       await h.runDictation();
       assert.deepEqual(order, [
-        'hex:um check Wisper Flow results',
-        'qwen:check Wisper Flow results',
+        'hex:um check Soto results',
+        'qwen:check Soto results',
       ]);
-      assert.equal(h.pasteCalls[0].text, 'check Wisper Flow results');
+      assert.equal(h.pasteCalls[0].text, 'check Soto results');
     } finally {
       h.cleanup();
     }

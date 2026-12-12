@@ -13,7 +13,7 @@ export const SnippetsPage: React.FC = () => {
 
   const loadSnippets = useCallback(async () => {
     try {
-      const list = await window.wisperHub?.listSnippets();
+      const list = await window.sotoHub?.listSnippets();
       if (Array.isArray(list)) setSnippets(list);
     } catch {}
   }, []);
@@ -45,7 +45,7 @@ export const SnippetsPage: React.FC = () => {
     setSaving(true);
     try {
       const existing = editingId ? snippets.find((s) => s.id === editingId) : undefined;
-      await window.wisperHub?.upsertSnippet({
+      await window.sotoHub?.upsertSnippet({
         ...(existing || {}),
         id: editingId ?? undefined,
         trigger: cleanTrigger,
@@ -72,7 +72,7 @@ export const SnippetsPage: React.FC = () => {
       prev.map((s) => (s.id === snippet.id ? { ...s, enabled: !s.enabled } : s)),
     );
     try {
-      await window.wisperHub?.upsertSnippet({
+      await window.sotoHub?.upsertSnippet({
         ...snippet,
         enabled: !snippet.enabled,
       });
@@ -86,7 +86,7 @@ export const SnippetsPage: React.FC = () => {
     setSnippets((prev) => prev.filter((s) => s.id !== id));
     if (editingId === id) resetForm();
     try {
-      await window.wisperHub?.deleteSnippet(id);
+      await window.sotoHub?.deleteSnippet(id);
     } catch {
       await loadSnippets();
     }

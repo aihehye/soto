@@ -29,7 +29,7 @@ function parseVulkanDevices(output) {
 }
 
 function makeSpeechWavWindows(text, outWav16k) {
-  const rawWav = path.join(os.tmpdir(), `wf-tts-${Date.now()}.wav`);
+  const rawWav = path.join(os.tmpdir(), `soto-tts-${Date.now()}.wav`);
   const psScript = `
 Add-Type -AssemblyName System.Speech
 $synth = New-Object System.Speech.Synthesis.SpeechSynthesizer
@@ -169,8 +169,8 @@ async function main() {
   const chosen = devices.find((d) => d.isNvidia) || devices.find((d) => d.isDiscrete) || devices[0];
   console.log('Selected GPU device:', chosen);
 
-  const shortWavRaw = path.join(os.tmpdir(), 'wf-smoke-short.wav');
-  const longWavRaw = path.join(os.tmpdir(), 'wf-smoke-long.wav');
+  const shortWavRaw = path.join(os.tmpdir(), 'soto-smoke-short.wav');
+  const longWavRaw = path.join(os.tmpdir(), 'soto-smoke-long.wav');
   makeSpeechWavWindows('Testing local dictation on my graphics card, number 42.', shortWavRaw);
   makeSpeechWavWindows(
     'Hello team, um, please schedule the meeting for Tuesday at 3 PM and send 150 dollars to account 9081.',

@@ -255,7 +255,7 @@ test('cleanRumbleOutput strips language prefix and <asr_text> tag cleanly', () =
 
 test('SoundResolver resolves bundled and custom sound slots to data URLs', () => {
   const bundledDir = path.resolve(process.cwd(), 'assets', 'sounds');
-  const tmpCustom = fs.mkdtempSync(path.join(os.tmpdir(), 'wf-sounds-'));
+  const tmpCustom = fs.mkdtempSync(path.join(os.tmpdir(), 'soto-sounds-'));
   try {
     const v12Dir = path.join(tmpCustom, 'v12');
     fs.mkdirSync(v12Dir, { recursive: true });
@@ -504,7 +504,7 @@ test('pickBestGpuDevice prefers CUDA over Vulkan and parseCrispDiagnosticsDevice
   const bestVk = pickBestGpuDevice(vkDevices, 'auto');
   assert.equal(bestVk?.id, 'Vulkan1');
   assert.deepEqual(resolveCrispGpuCliArgs(bestVk), {
-    cliArgs: ['--gpu-backend', 'vulkan', '-dev', '1'],
+    cliArgs: ['--gpu-backend', 'vulkan', '-dev', '1', '-t', '2'],
     useGpuEnv: true,
   });
 
@@ -517,7 +517,7 @@ test('pickBestGpuDevice prefers CUDA over Vulkan and parseCrispDiagnosticsDevice
   const bestCuda = pickBestGpuDevice(cudaDevices, 'auto');
   assert.equal(bestCuda?.id, 'CUDA0');
   assert.deepEqual(resolveCrispGpuCliArgs(bestCuda), {
-    cliArgs: ['--gpu-backend', 'cuda', '-dev', '0'],
+    cliArgs: ['--gpu-backend', 'cuda', '-dev', '0', '-t', '2'],
     useGpuEnv: true,
   });
 });

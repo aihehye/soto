@@ -76,5 +76,5 @@ export const IPC = {
   EVENT_HISTORY_ADDED: 'event:history-added',
   EVENT_OMARCHY_PALETTE: 'event:omarchy-palette',
   EVENT_NAVIGATE: 'event:navigate',
-  DICTIONARY_SUGGESTIONS_UPDATED: 'wisper:dictionary-suggestions-updated',
+  DICTIONARY_SUGGESTIONS_UPDATED: 'soto:dictionary-suggestions-updated',
 } as const;

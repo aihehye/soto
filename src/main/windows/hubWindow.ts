@@ -6,7 +6,8 @@ export interface HubWindowOptions {
   rendererHtmlPath: string;
   iconPath: string;
   startHidden: boolean;
-  isQuitting: () => boolean;
+  isQuitting?: () => boolean;
+  onClosed?: () => void;
 }
 
 export function createHubWindow(opts: HubWindowOptions): BrowserWindow {
@@ -48,11 +49,10 @@ export function createHubWindow(opts: HubWindowOptions): BrowserWindow {
     }, 1500);
   }
 
-  win.on('close', (event) => {
-    if (!opts.isQuitting()) {
-      event.preventDefault();
-      win.hide();
-    }
+  // Destroy the Hub renderer when closed so hidden windows do not hold ~85-120 MB RAM.
+  // The tray icon / second-instance activation recreates Hub on demand.
+  win.once('closed', () => {
+    opts.onClosed?.();
   });
 
   return win;

@@ -6,8 +6,8 @@ resources/models/
 resources/runtime/
 native/win-helper/*.exe
 native/hex-cleanup/target/
-native/hex-cleanup/wisper-hex-cleanup.exe
-native/hex-cleanup/wisper-hex-cleanup
+native/hex-cleanup/soto-hex-cleanup.exe
+native/hex-cleanup/soto-hex-cleanup
 demo-video/
 .agents/
 .taste-skill/

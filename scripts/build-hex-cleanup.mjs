@@ -6,10 +6,10 @@ import { fileURLToPath } from 'node:url';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const helper = path.join(root, 'native', 'hex-cleanup');
 const target = path.join(helper, 'target');
-const binary = process.platform === 'win32' ? 'wisper-hex-cleanup.exe' : 'wisper-hex-cleanup';
+const binary = process.platform === 'win32' ? 'soto-hex-cleanup.exe' : 'soto-hex-cleanup';
 const out = path.join(helper, binary);
 
-console.log('Compiling wisper-hex-cleanup via cargo');
+console.log('Compiling soto-hex-cleanup via cargo');
 execFileSync('cargo', [
   'build',
   '--release',

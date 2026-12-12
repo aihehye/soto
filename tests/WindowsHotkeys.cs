@@ -1,7 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using WisperFlowHelper;
+using SotoHelper;
 
 internal static class WindowsHotkeys
 {

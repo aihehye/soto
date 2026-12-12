@@ -16,7 +16,7 @@ import type { AsrBackend, TranscribeRequest, TranscribeResult } from '../src/mai
 import type { PlatformBridge } from '../src/main/platform/types';
 import type { AppSettings, ModelStatus, OmarchyEnvironment } from '../src/shared/types';
 
-function makeTempDir(prefix = 'wf-corpus-test-'): string {
+function makeTempDir(prefix = 'soto-corpus-test-'): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
@@ -44,7 +44,7 @@ function addSampleHistory(
 
 describe('AppDatabase corpus migrations & helpers', () => {
   it('idempotently migrates legacy history table and supports audioPath / correctedText helpers', () => {
-    const tmpDir = makeTempDir('wf-corpus-db-');
+    const tmpDir = makeTempDir('soto-corpus-db-');
     const dbPath = path.join(tmpDir, 'legacy.sqlite');
 
     try {
@@ -196,7 +196,7 @@ describe('CorpusStore', () => {
       assert.equal(stats.totalSpeechDurationSec, 5.0);
 
       // Disk error safety: if <userData>/corpus is blocked by a regular file, saveClip returns null without throwing
-      const badDir = makeTempDir('wf-corpus-bad-');
+      const badDir = makeTempDir('soto-corpus-bad-');
       try {
         fs.writeFileSync(path.join(badDir, 'corpus'), 'not-a-directory');
         const badStore = new CorpusStore(badDir, db);
@@ -246,7 +246,7 @@ describe('CorpusStore', () => {
       const clip2 = Buffer.from('opus-clip-two');
       await store.saveClip(h1.id, clip1);
       await store.saveClip(h2.id, clip2);
-      db.setHistoryCorrectedText(h1.id, 'Open Wisper Flow settings.');
+      db.setHistoryCorrectedText(h1.id, 'Open Soto settings.');
       // Simulate DB entry whose file was removed from disk
       db.setHistoryAudioPath(hMissing.id, `corpus/${hMissing.id}.webm`);
 
@@ -270,7 +270,7 @@ describe('CorpusStore', () => {
       assert.equal(lines.length, 2);
 
       assert.equal(lines[0].audio, `clips/${h1.id}.webm`);
-      assert.equal(lines[0].text, 'Open Wisper Flow settings.');
+      assert.equal(lines[0].text, 'Open Soto settings.');
       assert.equal(lines[0].raw_text, 'open whisper flow settings');
       assert.equal(lines[0].duration_sec, 3.5);
       assert.equal(lines[0].speech_duration_sec, 2.4);
@@ -299,8 +299,8 @@ describe('CorpusStore', () => {
 describe('StateMachine & CorrectionWatcher corpus integration', () => {
   it('extracts corrected full text from standalone and embedded edits', () => {
     assert.equal(
-      extractCorrectedFullText('I use whisper flow daily.', 'I use Wisper Flow daily.'),
-      'I use Wisper Flow daily.'
+      extractCorrectedFullText('I use soto app daily.', 'I use Soto App daily.'),
+      'I use Soto App daily.'
     );
     assert.equal(
       extractCorrectedFullText(
@@ -312,7 +312,7 @@ describe('StateMachine & CorrectionWatcher corpus integration', () => {
   });
 
   it('saves Opus clip on dictation and updates corrected_text when correctionWatcher detects an edit', async () => {
-    const tmpDir = makeTempDir('wf-corpus-sm-');
+    const tmpDir = makeTempDir('soto-corpus-sm-');
     const db = new AppDatabase(path.join(tmpDir, 'flow.sqlite'), 'win32');
     const corpusStore = new CorpusStore(tmpDir, db);
 
@@ -344,9 +344,9 @@ describe('StateMachine & CorrectionWatcher corpus integration', () => {
       async readFocusedText() {
         pollCount += 1;
         if (pollCount === 1) {
-          return { ok: true, text: 'I use whisper flow daily', processName: 'notepad.exe' };
+          return { ok: true, text: 'I use soto app daily', processName: 'notepad.exe' };
         }
-        return { ok: true, text: 'I use Wisper Flow daily', processName: 'notepad.exe' };
+        return { ok: true, text: 'I use Soto App daily', processName: 'notepad.exe' };
       },
     };
 
@@ -373,7 +373,7 @@ describe('StateMachine & CorrectionWatcher corpus integration', () => {
       },
       async transcribe(_req: TranscribeRequest): Promise<TranscribeResult> {
         return {
-          rawText: 'I use whisper flow daily',
+          rawText: 'I use soto app daily',
           detectedLanguage: 'English',
           asrLatencyMs: 25,
         };
@@ -427,16 +427,16 @@ describe('StateMachine & CorrectionWatcher corpus integration', () => {
       let watched = 0;
       scheduleCorrectionWatch(
         {
-          pastedText: 'I use whisper flow daily',
+          pastedText: 'I use soto app daily',
           historyId: corpus[0].id,
           targetAppName: 'notepad.exe',
           pollDelaysMs: [10, 25, 45],
           readFocusedText: async () => {
             watched += 1;
             if (watched === 1) {
-              return { ok: true, text: 'I use whisper flow daily', processName: 'notepad.exe' };
+              return { ok: true, text: 'I use soto app daily', processName: 'notepad.exe' };
             }
-            return { ok: true, text: 'I use Wisper Flow daily', processName: 'notepad.exe' };
+            return { ok: true, text: 'I use Soto App daily', processName: 'notepad.exe' };
           },
           onCorrectedText: ({ historyId, correctedText }) => {
             if (historyId) db.setHistoryCorrectedText(historyId, correctedText);
@@ -447,7 +447,7 @@ describe('StateMachine & CorrectionWatcher corpus integration', () => {
 
       await new Promise((r) => setTimeout(r, 90));
       const updated = db.listCorpusEntries();
-      assert.equal(updated[0].correctedText, 'I use Wisper Flow daily');
+      assert.equal(updated[0].correctedText, 'I use Soto App daily');
     } finally {
       sm.dispose();
       db.close();

@@ -75,7 +75,7 @@ function subscribe<T>(channel: string, handler: (payload: T) => void): () => voi
   };
 }
 
-export const wisperHudApi = {
+export const sotoHudApi = {
   getState: (): Promise<HudPayload> => ipcRenderer.invoke(IPC.HUD_GET_STATE),
   sendAction: (action: HudActionPayload): Promise<void> =>
     ipcRenderer.invoke(IPC.HUD_ACTION, action),
@@ -101,12 +101,12 @@ export const wisperHudApi = {
     subscribe<HudPlaySoundPayload>(IPC.EVENT_PLAY_SOUND, cb),
 };
 
-export type WisperHudApi = typeof wisperHudApi;
+export type SotoHudApi = typeof sotoHudApi;
 
 declare global {
   interface Window {
-    wisperHud: WisperHudApi;
+    sotoHud: SotoHudApi;
   }
 }
 
-contextBridge.exposeInMainWorld('wisperHud', wisperHudApi);
+contextBridge.exposeInMainWorld('sotoHud', sotoHudApi);

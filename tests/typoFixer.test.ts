@@ -28,7 +28,7 @@ const sampleDictionary: DictionaryEntry[] = [
   makeDict('d1', 'WhatsApp'),
   makeDict('d2', 'Omarchy'),
   makeDict('d3', 'Maniteja'),
-  makeDict('d4', 'Wisper Flow'),
+  makeDict('d4', 'Soto App'),
   makeDict('d5', 'Neon'),
   makeDict('d6', 'Flash'),
   makeDict('d7', 'subagent'),
@@ -108,16 +108,16 @@ describe('fixKeyboardTypos', () => {
 
   it('restores exact dictionary casing for exact and fuzzy matches', () => {
     assert.equal(
-      fixKeyboardTypos('maniteja built wisper flow on omarchy', sampleDictionary),
-      'Maniteja built Wisper Flow on Omarchy'
+      fixKeyboardTypos('maniteja built soto app on omarchy', sampleDictionary),
+      'Maniteja built Soto App on Omarchy'
     );
     assert.equal(
       fixKeyboardTypos('check github and whatspa with neon and flash', sampleDictionary),
       'Check GitHub and WhatsApp with Neon and Flash'
     );
     assert.equal(
-      fixKeyboardTypos('manitjea updated omrachy and gtihub for wispr flow', sampleDictionary),
-      'Maniteja updated Omarchy and GitHub for Wisper Flow'
+      fixKeyboardTypos('manitjea updated omrachy and gtihub for sotoo app', sampleDictionary),
+      'Maniteja updated Omarchy and GitHub for Soto App'
     );
     assert.equal(
       fixKeyboardTypos('the suabget ran flahs', sampleDictionary),
@@ -129,12 +129,12 @@ describe('fixKeyboardTypos', () => {
 
     // Replacement-based dictionary entry and possessive form
     const replacementDict = [
-      makeDict('d-rep', 'wisper', 'Wisper Flow'),
+      makeDict('d-rep', 'sotoapp', 'Soto App'),
       makeDict('d-man', 'Maniteja', null),
     ];
     assert.equal(
-      fixKeyboardTypos("check wisper and maniteja's setup", replacementDict),
-      "Check Wisper Flow and Maniteja's setup"
+      fixKeyboardTypos("check sotoapp and maniteja's setup", replacementDict),
+      "Check Soto App and Maniteja's setup"
     );
   });
 
@@ -151,10 +151,10 @@ describe('fixKeyboardTypos', () => {
 
   it('preserves URLs, emails, file paths, CLI flags, code identifiers, numbers, and unknown names', () => {
     const input =
-      'check https://github.com/manit/wisper-flow or mail manit@example.com about src/main/pipeline/typoFixer.ts and C:\\Users\\Manit\\app.log using --ozone-platform=wayland --flag myVar_1 snake_case 42 3.14.';
+      'check https://github.com/aihehye/soto or mail manit@example.com about src/main/pipeline/typoFixer.ts and C:\\Users\\Manit\\app.log using --ozone-platform=wayland --flag myVar_1 snake_case 42 3.14.';
     assert.equal(
       fixKeyboardTypos(input),
-      'Check https://github.com/manit/wisper-flow or mail manit@example.com about src/main/pipeline/typoFixer.ts and C:\\Users\\Manit\\app.log using --ozone-platform=wayland --flag myVar_1 snake_case 42 3.14.'
+      'Check https://github.com/aihehye/soto or mail manit@example.com about src/main/pipeline/typoFixer.ts and C:\\Users\\Manit\\app.log using --ozone-platform=wayland --flag myVar_1 snake_case 42 3.14.'
     );
 
     // Unknown proper names must stay untouched
@@ -192,10 +192,10 @@ describe('fixKeyboardTypos', () => {
     );
 
     const s2 =
-      'in our dication wiht maniteja fomr wisper flow, he poinet out htat teh dictory spleing was broken adn i undertadtd moer about teh cobersation';
+      'in our dication wiht maniteja fomr soto app, he poinet out htat teh dictory spleing was broken adn i undertadtd moer about teh cobersation';
     assert.equal(
       fixKeyboardTypos(s2, sampleDictionary),
-      'In our discussion with Maniteja from Wisper Flow, he pointed out that the dictionary spelling was broken and I understand more about the conversation'
+      'In our discussion with Maniteja from Soto App, he pointed out that the dictionary spelling was broken and I understand more about the conversation'
     );
 
     const s3 =
@@ -208,7 +208,7 @@ describe('fixKeyboardTypos', () => {
 
   it('runs well under 10 ms per sentence on CPU', () => {
     const sentence =
-      "i snet teh msg on whatspa becuase i'm using akey bvoard wiht auto sugess and i want to explsin htat we updagtred our suabget to flahs fomr wisper flow";
+      "i snet teh msg on whatspa becuase i'm using akey bvoard wiht auto sugess and i want to explsin htat we updagtred our suabget to flahs fomr soto app";
 
     // Warm up JIT
     for (let i = 0; i < 5; i++) {

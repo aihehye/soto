@@ -26,8 +26,8 @@ import type {
 } from '../src/shared/types';
 
 function createTempDbPath(): { dir: string; dbPath: string } {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wisper-flow-test-'));
-  return { dir, dbPath: path.join(dir, 'wisper.sqlite') };
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'soto-test-'));
+  return { dir, dbPath: path.join(dir, 'flow.sqlite') };
 }
 
 function createHarness(opts?: {
@@ -424,7 +424,7 @@ describe('DictationStateMachine', () => {
     const h = createHarness({
       foregroundApp: {
         processName: 'Antigravity.exe',
-        title: 'wisper-flow - Antigravity',
+        title: 'soto - Antigravity',
         isTerminal: false,
       },
       selectAllResult: {
@@ -447,7 +447,7 @@ describe('DictationStateMachine', () => {
       assert.equal(history[0].mode, 'typo-fix');
       assert.equal(history[0].modelUsed, 'typo-fixer');
       assert.equal(history[0].appName, 'Antigravity.exe');
-      assert.equal(history[0].windowTitle, 'wisper-flow - Antigravity');
+      assert.equal(history[0].windowTitle, 'soto - Antigravity');
       assert.equal(history[0].language, 'English');
       assert.equal(history[0].durationSec, 0);
       assert.ok(history[0].e2eLatencyMs >= 0 && history[0].e2eLatencyMs < 100);
@@ -586,8 +586,8 @@ describe('buildDictionaryContextHints', () => {
   it('uses target replacement spellings, trims, drops empties/disabled, and deduplicates case-insensitively', () => {
     const hints = buildDictionaryContextHints([
       { enabled: true, phrase: '  baller plate  ', replacement: '  Boilerplate  ' },
-      { enabled: true, phrase: 'whisper through', replacement: 'Wispr Flow' },
-      { enabled: true, phrase: 'wisper flow', replacement: 'wispr flow' },
+      { enabled: true, phrase: 'so toe', replacement: 'Soto App' },
+      { enabled: true, phrase: 'soto app', replacement: 'soto app' },
       { enabled: true, phrase: 'kubectl', replacement: null },
       { enabled: true, phrase: 'Kubectl', replacement: '   ' },
       { enabled: false, phrase: 'disabled phrase', replacement: 'DisabledTarget' },
@@ -596,7 +596,7 @@ describe('buildDictionaryContextHints', () => {
       { enabled: true, phrase: 'doshin', replacement: 'Notion' },
     ]);
 
-    assert.deepEqual(hints, ['Boilerplate', 'Wispr Flow', 'kubectl', 'Notion']);
+    assert.deepEqual(hints, ['Boilerplate', 'Soto App', 'kubectl', 'Notion']);
   });
 
   it('excludes <=3-char ALL-CAPS acronyms from neural Vocabulary prompt and includes active window proper nouns', () => {
@@ -610,12 +610,12 @@ describe('buildDictionaryContextHints', () => {
         { enabled: true, phrase: 'gpu', replacement: 'GPU' },
         { enabled: true, phrase: 'ssh', replacement: 'SSH' },
         { enabled: true, phrase: 'sql', replacement: 'SQL' },
-        { enabled: true, phrase: 'wisper flow', replacement: 'Wisper Flow' },
+        { enabled: true, phrase: 'soto app', replacement: 'Soto App' },
       ],
       'T3Code - Antigravity on Omarchy (Neon) - Google Chrome'
     );
 
-    assert.deepEqual(hints, ['Wisper Flow', 'T3Code', 'Antigravity', 'Omarchy', 'Neon']);
+    assert.deepEqual(hints, ['Soto App', 'T3Code', 'Antigravity', 'Omarchy', 'Neon']);
     assert.deepEqual(
       extractWindowContextTokens('T3Code - Antigravity on Omarchy (Neon) - Visual Studio Code'),
       ['T3Code', 'Antigravity', 'Omarchy', 'Neon']
@@ -625,24 +625,24 @@ describe('buildDictionaryContextHints', () => {
 
 describe('isDictionaryHintEcho & zero-speech hint suppression', () => {
   it('flags Vocabulary: prefix and multi-hint hallucinations on near-silent audio without dropping real speech', () => {
-    const hints = ['Wisper Flow', 'Kubernetes', 'Poco X7 Pro'];
-    assert.equal(isDictionaryHintEcho('Vocabulary: Wisper Flow, Kubernetes', hints, 500), true);
-    assert.equal(isDictionaryHintEcho('Wisper Flow, Kubernetes.', hints, 0), true);
-    assert.equal(isDictionaryHintEcho('Wisper Flow, Kubernetes.', hints, 120), true);
-    assert.equal(isDictionaryHintEcho('Wisper Flow', hints, 120), false);
-    assert.equal(isDictionaryHintEcho('Wisper Flow, Kubernetes.', hints, 400), false);
+    const hints = ['Soto App', 'Kubernetes', 'Poco X7 Pro'];
+    assert.equal(isDictionaryHintEcho('Vocabulary: Soto App, Kubernetes', hints, 500), true);
+    assert.equal(isDictionaryHintEcho('Soto App, Kubernetes.', hints, 0), true);
+    assert.equal(isDictionaryHintEcho('Soto App, Kubernetes.', hints, 120), true);
+    assert.equal(isDictionaryHintEcho('Soto App', hints, 120), false);
+    assert.equal(isDictionaryHintEcho('Soto App, Kubernetes.', hints, 400), false);
     assert.equal(isDictionaryHintEcho('Check my Kubernetes cluster.', hints, 0), false);
   });
 
   it('omits contextHints when speechDurationMs is 0 and does not paste dictionary echoes', async (t) => {
     t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
     const h = createHarness({
-      asrText: 'Vocabulary: kubectl, Wisper Flow',
+      asrText: 'Vocabulary: kubectl, Soto App',
     });
 
     try {
       h.db.upsertDictionary({ phrase: 'kubectl', replacement: null });
-      h.db.upsertDictionary({ phrase: 'wisper flow', replacement: 'Wisper Flow' });
+      h.db.upsertDictionary({ phrase: 'soto app', replacement: 'Soto App' });
 
       await h.sm.handlePttDown();
       const startCmd = h.recordCommands.find((c) => c.action === 'start');
@@ -745,7 +745,7 @@ describe('Hex neural cleanup during dictation', () => {
     t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
     const requests: HexCleanupRequest[] = [];
     const h = createHarness({
-      asrText: 'um open anti-gravity in whisper flow',
+      asrText: 'um open anti-gravity in soto app',
       neuralCleanup: async (request) => {
         requests.push(request);
         return request.text.replace(/^um\s+/i, '');
@@ -754,14 +754,14 @@ describe('Hex neural cleanup during dictation', () => {
     try {
       h.db.updateSettings({ neuralCleanupEnabled: true, language: 'English' });
       const d1 = h.db.upsertDictionary({ phrase: 'anti-gravity', replacement: 'Antigravity' });
-      const d2 = h.db.upsertDictionary({ phrase: 'whisper flow', replacement: 'Wisper Flow' });
+      const d2 = h.db.upsertDictionary({ phrase: 'soto app', replacement: 'Soto App' });
       await submit(h, () => t.mock.timers.tick(650));
 
       assert.equal(requests.length, 1);
-      assert.equal(requests[0].text, 'um open Antigravity in Wisper Flow');
+      assert.equal(requests[0].text, 'um open Antigravity in Soto App');
       assert.ok(requests[0].protectedTerms.includes('Antigravity'));
-      assert.ok(requests[0].protectedTerms.includes('Wisper Flow'));
-      assert.equal(h.pasteCalls[0]?.text, 'open Antigravity in Wisper Flow');
+      assert.ok(requests[0].protectedTerms.includes('Soto App'));
+      assert.equal(h.pasteCalls[0]?.text, 'open Antigravity in Soto App');
 
       const dictAfter = h.db.listDictionary();
       assert.equal(dictAfter.find((d) => d.id === d1.id)?.frequencyUsed, 1);
