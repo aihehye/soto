@@ -469,6 +469,21 @@ function handleReport(flags: ParsedCliArgs['flags']): number {
     }
   }
 
+  if (report.recentFeedback.length > 0) {
+    console.log('\n--- Recent Feedback (Raw ASR vs Pipeline vs Intent) ---');
+    for (const item of report.recentFeedback.slice(0, 5)) {
+      const hid = item.historyId ? item.historyId.slice(0, 8) : 'unmatched';
+      console.log(
+        `  • [${item.severity}] ${hid} (${item.agent}, WER=${pct(item.finalWer)}, delta=${signedPct(item.totalWerDelta)})`
+      );
+      if (item.asrRaw) console.log(`    ASR   : ${trunc(item.asrRaw, 150)}`);
+      if (item.llmInput && item.llmInput !== item.asrRaw) console.log(`    RULES : ${trunc(item.llmInput, 150)}`);
+      if (item.llmOutput && item.llmOutput !== item.llmInput) console.log(`    LLM   : ${trunc(item.llmOutput, 150)}`);
+      console.log(`    PASTED: ${trunc(item.pastedText, 150)}`);
+      console.log(`    INTENT: ${trunc(item.intendedText, 150)}`);
+    }
+  }
+
   return 0;
 }
 

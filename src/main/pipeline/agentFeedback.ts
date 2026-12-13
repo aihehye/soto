@@ -202,14 +202,19 @@ export interface FeedbackReport {
   worstRegressions: RegressionSample[];
   recentFeedback: Array<{
     id: string;
+    historyId: string | null;
     timestamp: string;
     agent: string;
     severity: FeedbackSeverity;
     finalWer: number;
     totalWerDelta: number | null;
     matchMethod: MatchMethod;
+    asrRaw: string | null;
+    llmInput: string | null;
+    llmOutput: string | null;
     pastedText: string;
     intendedText: string;
+    audioPath: string | null;
     fixes: FeedbackFix[];
     notes: string | null;
   }>;
@@ -1471,14 +1476,19 @@ export function generateFeedbackReport(
     worstRegressions: regressions.slice(0, 10),
     recentFeedback: records.slice(-15).reverse().map((r) => ({
       id: r.id,
+      historyId: r.historyId,
       timestamp: r.timestamp,
       agent: r.agent,
       severity: r.severity,
       finalWer: r.metrics.finalWer,
       totalWerDelta: r.metrics.totalWerDelta,
       matchMethod: r.matchMethod,
+      asrRaw: r.asrRaw,
+      llmInput: r.llmInput,
+      llmOutput: r.llmOutput,
       pastedText: r.pastedText,
       intendedText: r.intendedText,
+      audioPath: r.audioPath,
       fixes: r.fixes,
       notes: r.notes,
     })),
