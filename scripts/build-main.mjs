@@ -31,4 +31,9 @@ await Promise.all([
     entryPoints: [path.join(root, 'src/preload/hudPreload.ts')],
     outfile: path.join(root, 'dist/preload/hudPreload.js'),
   }),
+  build({
+    ...common,
+    entryPoints: [path.join(root, 'src/cli/sotoFeedbackCli.ts')],
+    outfile: path.join(root, 'dist/cli/soto-feedback.cjs'),
+  }),
 ]);
