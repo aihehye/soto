@@ -1,0 +1,52 @@
+﻿[
+    {
+        "t":  4.171,
+        "type":  "click",
+        "label":  "Ctrl and Win depress"
+    },
+    {
+        "t":  9.232,
+        "type":  "whoosh",
+        "label":  "Pill fills the macro shot"
+    },
+    {
+        "t":  10.153,
+        "type":  "click",
+        "label":  "Cleanup sweep"
+    },
+    {
+        "t":  11.073,
+        "type":  "hit",
+        "label":  "Clean sentence settles"
+    },
+    {
+        "t":  12.913,
+        "type":  "whoosh",
+        "label":  "Unfold into Hub history"
+    },
+    {
+        "t":  13.834,
+        "type":  "click",
+        "label":  "Peak RAM locks"
+    },
+    {
+        "t":  14.754,
+        "type":  "click",
+        "label":  "GPU VRAM locks"
+    },
+    {
+        "t":  15.674,
+        "type":  "click",
+        "label":  "Local CPU locks"
+    },
+    {
+        "t":  16.594,
+        "type":  "whoosh",
+        "label":  "Return to laptop"
+    },
+    {
+        "t":  18.435,
+        "type":  "hit",
+        "label":  "Local payoff lands"
+    }
+]

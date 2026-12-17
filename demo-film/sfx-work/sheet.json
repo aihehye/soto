@@ -1,0 +1,169 @@
+{
+ "video": "C:/Users/Manit/.t3/projects/wisper-flow-local/demo-film/out/wisper-flow-silent.mp4",
+ "keep_audio": "auto",
+ "cues": [
+  {
+   "t": 4.171,
+   "label": "click",
+   "_g": 1.0,
+   "pick": {
+    "role": "click",
+    "max_dur": 0.4,
+    "onsets_max": 1,
+    "tier": "main"
+   },
+   "same_source": true,
+   "gain_db": 0.0
+  },
+  {
+   "t": 9.232,
+   "label": "whoosh",
+   "_g": 1.0,
+   "pick": {
+    "role": "whoosh",
+    "target_dur": 0.5,
+    "max_dur": 1.3,
+    "prefer_tag": "whoosh"
+   },
+   "gain_db": -2.0
+  },
+  {
+   "t": 10.153,
+   "label": "click",
+   "_g": 1.0,
+   "pick": {
+    "role": "click",
+    "max_dur": 0.4,
+    "onsets_max": 1,
+    "tier": "main"
+   },
+   "same_source": true,
+   "gain_db": 0.0
+  },
+  {
+   "t": 11.073,
+   "label": "hit",
+   "_g": 1.0,
+   "pick": {
+    "role": "hit",
+    "punchy": true,
+    "max_dur": 1.3
+   },
+   "gain_db": 0.0
+  },
+  {
+   "t": 12.913,
+   "label": "whoosh",
+   "_g": 1.0,
+   "pick": {
+    "role": "whoosh",
+    "target_dur": 0.5,
+    "max_dur": 1.3,
+    "prefer_tag": "whoosh"
+   },
+   "gain_db": -2.0,
+   "pitch": -2
+  },
+  {
+   "t": 13.834,
+   "label": "click",
+   "_g": 1.0,
+   "pick": {
+    "role": "click",
+    "max_dur": 0.4,
+    "onsets_max": 1,
+    "tier": "main"
+   },
+   "same_source": true,
+   "gain_db": 0.0
+  },
+  {
+   "t": 14.754,
+   "label": "click",
+   "_g": 1.0,
+   "pick": {
+    "role": "click",
+    "max_dur": 0.4,
+    "onsets_max": 1,
+    "tier": "main"
+   },
+   "same_source": true,
+   "gain_db": 0.0
+  },
+  {
+   "t": 15.674,
+   "label": "click",
+   "_g": 1.0,
+   "pick": {
+    "role": "click",
+    "max_dur": 0.4,
+    "onsets_max": 1,
+    "tier": "main"
+   },
+   "same_source": true,
+   "gain_db": 0.0
+  },
+  {
+   "t": 16.594,
+   "label": "whoosh",
+   "_g": 1.0,
+   "pick": {
+    "role": "whoosh",
+    "target_dur": 0.5,
+    "max_dur": 1.3,
+    "prefer_tag": "whoosh"
+   },
+   "gain_db": -2.0,
+   "pitch": 2
+  },
+  {
+   "t": 18.435,
+   "label": "hit",
+   "_g": 1.0,
+   "pick": {
+    "role": "hit",
+    "punchy": true,
+    "max_dur": 1.3
+   },
+   "gain_db": 0.0,
+   "pitch": -2
+  }
+ ],
+ "_draft": {
+  "source": "C:/Users/Manit/.t3/projects/wisper-flow-local/demo-film/sfx-work/events_for_realsfx.json",
+  "events": 10,
+  "thinned": 0,
+  "thinned_by_kind": {},
+  "fused": 0,
+  "routed": {
+   "click": 5,
+   "whoosh": 3,
+   "hit": 2
+  },
+  "unmapped": {},
+  "sync": {
+   "verdict": "unknown",
+   "total": 2,
+   "matched": 0
+  },
+  "stems": null,
+  "voice": null,
+  "retimed": null,
+  "baked": null,
+  "baked_strong": false,
+  "keep_audio_decision": null,
+  "declared": 10,
+  "voiced": 10,
+  "clamped_quiet": 0,
+  "layer_lufs": null,
+  "base_kind": null,
+  "screen_rec": false,
+  "music_ref": [],
+  "reference_layer": [],
+  "typing_runs": [],
+  "first_event_t": 4.17,
+  "time_map": null,
+  "unlisted_synth_onsets": [],
+  "kinds_user": null
+ }
+}

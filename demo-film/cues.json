@@ -1,0 +1,26 @@
+{
+  "duration_s": 22.12,
+  "fps": 30,
+  "bpm": 130.4,
+  "music": { "file": "assets/audio/bed.mp3", "enter_s": 0, "first_downbeat_s": 0.03, "dip_s": [20.03, 20.275], "fade_s": [21.5, 22.12] },
+  "cues": [
+    { "time_s": 1.87, "event": "Paste anywhere", "kind": "picture", "note": "Second line enters on the bar." },
+    { "time_s": 3.251, "event": "Pill wakes", "kind": "app_wav", "file": "assets/audio/dictation-start.wav", "note": "Quiet prelap during the five-bar collapse." },
+    { "time_s": 3.711, "event": "Reveal laptop", "kind": "picture", "note": "Camera pulls back from the anchored pill on the downbeat." },
+    { "time_s": 4.171, "event": "Ctrl and Win depress", "kind": "click", "note": "Two dry mechanical switches with one shared onset." },
+    { "time_s": 6.932, "event": "Switch to processing dots", "kind": "app_wav", "file": "assets/audio/dictation-stop.wav", "note": "The 240 ms pulse sits inside this transition." },
+    { "time_s": 7.392, "event": "Paste the release note", "kind": "app_wav", "file": "assets/audio/paste.wav", "note": "Transient on the first visible text frame." },
+    { "time_s": 9.232, "event": "Pill fills the macro shot", "kind": "whoosh", "note": "Short recorded air pass." },
+    { "time_s": 10.153, "event": "Cleanup sweep", "kind": "click", "note": "Dry onset as the hairline starts traveling." },
+    { "time_s": 11.073, "event": "Clean sentence settles", "kind": "impact", "note": "Soft tactile contact." },
+    { "time_s": 12.913, "event": "Unfold into Hub history", "kind": "whoosh", "note": "Short recorded paper pass." },
+    { "time_s": 13.834, "event": "Peak RAM locks", "kind": "click", "note": "First dry metric tick." },
+    { "time_s": 14.754, "event": "GPU VRAM locks", "kind": "click", "note": "Second dry metric tick." },
+    { "time_s": 15.674, "event": "Local CPU locks", "kind": "click", "note": "Third dry metric tick." },
+    { "time_s": 16.594, "event": "Return to laptop", "kind": "whoosh", "note": "Camera swing into the comparison." },
+    { "time_s": 17.515, "event": "Cloud card exits", "kind": "picture", "note": "The card pivots away on the beat." },
+    { "time_s": 18.435, "event": "Local payoff lands", "kind": "impact", "note": "Quiet contact as the hardware settles." },
+    { "time_s": 19.355, "event": "Push into the active pill", "kind": "picture", "note": "Camera move carries the waveform into the icon." },
+    { "time_s": 20.275, "event": "Signature lockup", "kind": "picture", "note": "Music only through the end." }
+  ]
+}

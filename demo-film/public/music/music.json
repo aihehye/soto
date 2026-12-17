@@ -1,0 +1,16 @@
+{
+  "bed": {
+    "src": "music/bed.mp3",
+    "title": "Minimal Emotion",
+    "artist": "Alejandro Magaña (A. M.)",
+    "url": "https://assets.mixkit.co/music/160/160.mp3",
+    "page": "https://mixkit.co/free-stock-music/discover/minimal-emotion-160/",
+    "licence": "mixkit-music-free",
+    "licenceUrl": "https://mixkit.co/license/#musicFree",
+    "credit": "",
+    "bpm": 127.99,
+    "startFrom": 2.29,
+    "firstBeat": 0.41,
+    "fetched": "2026-12-09"
+  }
+}
