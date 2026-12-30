@@ -5,7 +5,7 @@ description: Log direct AI-agent feedback comparing voice-transcribed prompts ag
 
 # Soto Agent Transcription Feedback & Evals
 
-Soto (`C:\Users\Manit\projects\wisper-flow`) records every dictation's full 4-stage pipeline trace (`asrRaw -> llmInput -> llmOutput -> finalPasted`) in its local userData folder (`%APPDATA%\soto\`).
+Soto records every dictation's full 4-stage pipeline trace (`asrRaw -> llmInput -> llmOutput -> finalPasted`) in its local userData folder (`%APPDATA%\soto\`).
 The `soto-feedback` CLI lets any AI agent (T3 Code, Claude Code, Codex, Gemini/Antigravity, or any terminal CLI) log **what arrived (`pasted`) vs what the user actually meant (`intended`)**, automatically links it to Soto's exact dictation trace, computes per-stage WER/CER, and attributes every error to the exact pipeline stage that caused it:
 
 - `asr_error` — ASR misheard it and downstream didn't fix it
@@ -84,7 +84,7 @@ When the user asks how Soto is performing, wants transcription evals, or wants t
    - **Missing Vocabulary Candidates**: Repeated `asr_error` terms not yet in Soto's dictionary.
 
 2. **Test deterministic pipeline fixes against real historical dictations:**
-   After editing `src/main/pipeline/textPipeline.ts` or Soto's dictionary/regex rules, rebuild (`npm run build:cli` in `wisper-flow`) and run:
+   After editing `src/main/pipeline/textPipeline.ts` or Soto's dictionary/regex rules, rebuild (`npm run build:cli` in the Soto repo) and run:
    ```bash
    soto-feedback replay
    ```

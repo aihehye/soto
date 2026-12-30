@@ -1,4 +1,4 @@
-import { app, type BrowserWindow } from 'electron';
+import { app, nativeTheme, type BrowserWindow } from 'electron';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
@@ -564,6 +564,15 @@ async function bootstrap(): Promise<void> {
     setCapturingShortcutField: (field) => {
       capturingField = field;
     },
+  });
+
+  // Keep Windows frameless titlebar overlay buttons synced when OS light/dark flips under "system" theme.
+  nativeTheme.on('updated', () => {
+    if (!db) return;
+    const currentTheme = db.getSettings().theme;
+    if (currentTheme === 'system') {
+      updateHubTitleBarOverlay(hubWindow, currentTheme, latestPalette);
+    }
   });
 
   // Only spawn the Hub Chromium renderer when actually visible (or in --smoke-boot).

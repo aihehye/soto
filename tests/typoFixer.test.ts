@@ -151,10 +151,10 @@ describe('fixKeyboardTypos', () => {
 
   it('preserves URLs, emails, file paths, CLI flags, code identifiers, numbers, and unknown names', () => {
     const input =
-      'check https://github.com/aihehye/soto or mail manit@example.com about src/main/pipeline/typoFixer.ts and C:\\Users\\Manit\\app.log using --ozone-platform=wayland --flag myVar_1 snake_case 42 3.14.';
+      'check https://github.com/aihehye/soto or mail user@example.com about src/main/pipeline/typoFixer.ts and C:\\Users\\demo\\app.log using --ozone-platform=wayland --flag myVar_1 snake_case 42 3.14.';
     assert.equal(
       fixKeyboardTypos(input),
-      'Check https://github.com/aihehye/soto or mail manit@example.com about src/main/pipeline/typoFixer.ts and C:\\Users\\Manit\\app.log using --ozone-platform=wayland --flag myVar_1 snake_case 42 3.14.'
+      'Check https://github.com/aihehye/soto or mail user@example.com about src/main/pipeline/typoFixer.ts and C:\\Users\\demo\\app.log using --ozone-platform=wayland --flag myVar_1 snake_case 42 3.14.'
     );
 
     // Unknown proper names must stay untouched

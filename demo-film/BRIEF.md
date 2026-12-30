@@ -1,6 +1,6 @@
 # BRIEF — Wisper Flow Local Demo Film
 
-- **Product:** Wisper Flow Local (`C:\Users\Manit\Projects\wisper-flow`, `https://github.com/aihehye/wisper-flow`) — 100% local, zero-LLM Electron voice-to-text dictation app for Windows & Linux/Omarchy.
+- **Product:** Soto (`https://github.com/aihehye/soto`) — 100% local Electron voice-to-text dictation app for Windows & Linux/Omarchy.
 - **Audience:** Developers, builders, and power users who write in VS Code, Slack, Notion, Gmail, and terminals all day and refuse to pay $15/mo or stream every spoken thought to the cloud.
 - **Core Promise:** Speak naturally once; clean, formatted text lands in any app in ~240 ms — 100% offline, under 400 MB RAM, 0 MB GPU VRAM.
 - **Input -> Output:** Hold `Ctrl + Win` -> speak naturally (with stutters/fillers) -> local `Cohere Transcribe 2 Nano` (CrispASR) + zero-LLM deterministic pipeline -> crisp pasted text in any focused window.

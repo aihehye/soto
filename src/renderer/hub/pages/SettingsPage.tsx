@@ -531,11 +531,17 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               const isCapturing = capturingField === row.field;
               const current = settings.shortcuts[row.field];
               const defVal = platformDefaults.shortcuts[row.field];
+              const audioPttLabel =
+                settings.shortcuts.audioPathPtt || platformDefaults.shortcuts.audioPathPtt;
+              const desc =
+                row.field === 'saveAudioPath'
+                  ? `Tap from idle to record hands-free audio path, tap while holding ${audioPttLabel} to lock hands-free, or tap during active dictation to stop and paste the WAV path without transcribing.`
+                  : row.desc;
               return (
                 <div key={row.field} className="setting-row">
                   <div className="setting-info">
                     <div className="setting-label">{row.label}</div>
-                    <div className="setting-desc">{row.desc}</div>
+                    <div className="setting-desc">{desc}</div>
                   </div>
                   <div className="setting-control">
                     <span className="kbd">{isCapturing ? 'Press keys…' : current}</span>
