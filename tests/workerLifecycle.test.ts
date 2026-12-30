@@ -80,13 +80,22 @@ describe('GPU memory runtime defaults', () => {
   });
 
   it('caps CrispASR host threads to 2 when running on GPU', () => {
-    const res = resolveCrispGpuCliArgs({
+    const vulkanRes = resolveCrispGpuCliArgs({
       id: 'Vulkan1',
       description: 'NVIDIA GeForce RTX 4050 Laptop GPU',
       vendor: 'nvidia',
       isDiscrete: true,
     });
-    assert.deepEqual(res.cliArgs, ['--gpu-backend', 'vulkan', '-dev', '1', '-t', '2']);
-    assert.equal(res.useGpuEnv, true);
+    assert.deepEqual(vulkanRes.cliArgs, ['--gpu-backend', 'vulkan', '-dev', '1', '-t', '2']);
+    assert.equal(vulkanRes.useGpuEnv, false);
+
+    const cudaRes = resolveCrispGpuCliArgs({
+      id: 'CUDA0',
+      description: 'NVIDIA GeForce RTX 4050 Laptop GPU',
+      vendor: 'nvidia',
+      isDiscrete: true,
+    });
+    assert.deepEqual(cudaRes.cliArgs, ['--gpu-backend', 'cuda', '-dev', '0', '-t', '2']);
+    assert.equal(cudaRes.useGpuEnv, true);
   });
 });

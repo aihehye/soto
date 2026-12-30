@@ -76,6 +76,21 @@ const SHORTCUT_ROWS: Array<{
     desc: 'Copy your most recent transcript to clipboard.',
   },
   {
+    field: 'audioPathPtt',
+    label: 'Push-to-Talk Audio Path',
+    desc: 'Hold to record, release to save the WAV file and paste its path without transcribing.',
+  },
+  {
+    field: 'saveAudioPath',
+    label: 'Hands-Free Audio Path',
+    desc: 'Tap from idle to record hands-free audio path, tap while holding Win+Alt to lock hands-free, or tap during active dictation to stop and paste the WAV path without transcribing.',
+  },
+  {
+    field: 'pasteLastAudioPath',
+    label: 'Paste Last Recording Path',
+    desc: 'Re-paste the file path of your most recent voice recording.',
+  },
+  {
     field: 'fixInputHotkey',
     label: 'Fix My Input Box',
     desc: 'Fix keyboard typos in the focused input box in place.',
@@ -559,6 +574,26 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 </div>
               );
             })}
+
+            <div className="setting-row">
+              <div className="setting-info">
+                <div className="setting-label">Enter Stops Hands-Free</div>
+                <div className="setting-desc">
+                  Press bare Enter while in hands-free mode to stop and paste immediately.
+                  Shift+Enter and Ctrl+Enter still pass through.
+                </div>
+              </div>
+              <label className="switch">
+                <input
+                  type="checkbox"
+                  checked={settings.enterStopsHandsFree}
+                  onChange={(e) =>
+                    void onUpdateSettings({ enterStopsHandsFree: e.target.checked })
+                  }
+                />
+                <span className="switch-track" />
+              </label>
+            </div>
           </section>
 
           <section className="settings-group">

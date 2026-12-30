@@ -397,14 +397,16 @@ export const HomePage: React.FC<HomePageProps> = ({
           {entries.map((entry, idx) => {
             const finalText = entry.pastedText || entry.formattedText || entry.asrText;
             const isTypoFix = entry.mode === 'typo-fix';
+            const isAudioFile = entry.mode === 'audio-file';
             const hasRawDiff =
+              !isAudioFile &&
               entry.asrText.trim().length > 0 &&
               entry.asrText.trim() !== finalText.trim();
             const isExpanded = Boolean(expandedRawIds[entry.id]);
             const isFixing = quickFixEntryId === entry.id;
             const marginTime = formatMarginTime(entry.timestamp);
             const latencyLabel =
-              isTypoFix && entry.e2eLatencyMs < 1
+              (isTypoFix || isAudioFile) && entry.e2eLatencyMs < 1
                 ? '<1ms'
                 : `${Math.round(entry.e2eLatencyMs)}ms`;
 
@@ -428,7 +430,11 @@ export const HomePage: React.FC<HomePageProps> = ({
 
                   <div className="folio-row-foot">
                     <span className="folio-row-metrics">
-                      {isTypoFix ? 'Typo fix' : `${entry.durationSec.toFixed(1)}s`}
+                      {isAudioFile
+                        ? `Audio file · ${entry.durationSec.toFixed(1)}s`
+                        : isTypoFix
+                          ? 'Typo fix'
+                          : `${entry.durationSec.toFixed(1)}s`}
                       {' · '}
                       {latencyLabel}
                       {quickFixSaved?.id === entry.id && (
@@ -440,14 +446,16 @@ export const HomePage: React.FC<HomePageProps> = ({
                     </span>
 
                     <div className="folio-row-acts">
-                      <button
-                        type="button"
-                        className="folio-act accent"
-                        title="Edit 1–3 words to teach Soto a dictionary rule"
-                        onClick={() => openQuickFix(entry)}
-                      >
-                        {isFixing ? 'close' : 'teach'}
-                      </button>
+                      {!isAudioFile && (
+                        <button
+                          type="button"
+                          className="folio-act accent"
+                          title="Edit 1–3 words to teach Soto a dictionary rule"
+                          onClick={() => openQuickFix(entry)}
+                        >
+                          {isFixing ? 'close' : 'teach'}
+                        </button>
+                      )}
 
                       {hasRawDiff && (
                         <button

@@ -6,6 +6,8 @@ import { describe, it } from 'node:test';
 // @ts-ignore Node --experimental-strip-types requires explicit .ts extension
 import { AppDatabase } from '../src/main/storage/db.ts';
 // @ts-ignore Node --experimental-strip-types requires explicit .ts extension
+import { RecordingStore } from '../src/main/storage/recordingStore.ts';
+// @ts-ignore Node --experimental-strip-types requires explicit .ts extension
 import { computeUsageStats, getTokenUsageStats } from '../src/main/storage/stats.ts';
 // @ts-ignore Node --experimental-strip-types requires explicit .ts extension
 import { buildDictionaryContextHints, DictationStateMachine, extractWindowContextTokens, isDictionaryHintEcho } from '../src/main/stateMachine.ts';
@@ -49,13 +51,19 @@ function createHarness(opts?: {
     deviceId: string;
     whisperMode: boolean;
     micProfile?: string;
+    skipPreflight?: boolean;
   }> = [];
+  let prewarmCalls = 0;
+  const recordingStore = new RecordingStore(dir);
   const sounds: SoundSlot[] = [];
   const historyAdded: HistoryEntry[] = [];
   const pasteCalls: PlatformPasteOptions[] = [];
   const copyCalls: string[] = [];
   const muteCalls: number[][] = [];
   const editWatchStarts: Array<{ pasteId: string; pastedText: string; targetProcessName?: string }> = [];
+  const lastRecordingSavedPaths: string[] = [];
+  const savedCorpusClips: Array<{ historyId: string; bytes: number }> = [];
+  const handsFreeActiveCalls: boolean[] = [];
   let unmuteCount = 0;
   const transcribeCalls: TranscribeRequest[] = [];
 
@@ -64,6 +72,9 @@ function createHarness(opts?: {
     async start() {},
     async stop() {},
     async updateShortcuts() {},
+    setHandsFreeActive(active) {
+      handsFreeActiveCalls.push(active);
+    },
     async startShortcutCapture() {},
     async stopShortcutCapture() {},
     async getForegroundApp() {
@@ -162,6 +173,19 @@ function createHarness(opts?: {
     platform,
     asr,
     db,
+    corpusStore: {
+      async saveClip(historyId, buf) {
+        savedCorpusClips.push({ historyId, bytes: buf.byteLength });
+        return null;
+      },
+    },
+    recordingStore,
+    onPrewarmWorkers: () => {
+      prewarmCalls += 1;
+    },
+    onLastRecordingSaved: (filePath) => {
+      lastRecordingSavedPaths.push(filePath);
+    },
     sendHudState: (payload) => hudEvents.push(payload),
     sendRecordCommand: (cmd) => recordCommands.push(cmd),
     playSound: (slot) => sounds.push(slot),
@@ -176,8 +200,10 @@ function createHarness(opts?: {
   };
 
   return {
+    dir,
     db,
     sm,
+    recordingStore,
     hudEvents,
     recordCommands,
     sounds,
@@ -186,7 +212,11 @@ function createHarness(opts?: {
     copyCalls,
     muteCalls,
     editWatchStarts,
+    lastRecordingSavedPaths,
+    savedCorpusClips,
+    handsFreeActiveCalls,
     getUnmuteCount: () => unmuteCount,
+    getPrewarmCalls: () => prewarmCalls,
     transcribeCalls,
     cleanup,
   };
@@ -1027,6 +1057,495 @@ describe('Hands-Free Ctrl+Win+Space transitions', () => {
       t.mock.timers.tick(700);
       await h.sm.handleHandsFreeToggle();
       assert.equal(h.sm.getState(), 'processing');
+    } finally {
+      h.cleanup();
+    }
+  });
+});
+
+describe('Save audio file path workflow', () => {
+  it('starts hands-free in audio-file mode from idle without prewarming ASR, skips transcription, saves WAV, and pastes path', async () => {
+    const h = createHarness();
+    try {
+      await h.sm.handleSaveAudioPath();
+      assert.equal(h.sm.getState(), 'active_popo');
+      assert.equal(h.getPrewarmCalls(), 0);
+      assert.equal(h.recordCommands[0].action, 'start');
+      assert.equal(h.recordCommands[0].skipPreflight, true);
+      assert.equal(h.hudEvents.at(-1)?.outputMode, 'audio-file');
+
+      await h.sm.handleSaveAudioPath();
+      assert.equal(h.sm.getState(), 'processing');
+      assert.equal(h.recordCommands[1].action, 'stop');
+      assert.equal(h.recordCommands[1].skipPreflight, true);
+
+      const wav = Buffer.alloc(44 + 256, 7);
+      await h.sm.handleAudioSubmitted({
+        sessionId: h.recordCommands[0].sessionId,
+        wavBuffer: wav,
+        speechDurationMs: 1200,
+        totalDurationMs: 1800,
+      });
+
+      assert.equal(h.transcribeCalls.length, 0);
+      assert.equal(h.pasteCalls.length, 1);
+      const pastedPath = h.pasteCalls[0].text;
+      assert.ok(pastedPath.endsWith('.wav'));
+      assert.ok(fs.existsSync(pastedPath));
+      assert.equal(h.db.getLastRecordingPath(), pastedPath);
+      assert.equal(h.sounds.at(-1), 'paste');
+      assert.equal(h.hudEvents.at(-1)?.toastMessage, 'Audio path pasted');
+      assert.equal(h.hudEvents.at(-1)?.outputMode, 'dictation');
+      assert.equal(h.historyAdded.length, 1);
+      assert.equal(h.historyAdded[0].mode, 'audio-file');
+      assert.equal(h.historyAdded[0].modelUsed, 'wav-recorder');
+
+      const usage = computeUsageStats(h.db.listHistory());
+      const tokenStats = getTokenUsageStats(h.db.listHistory());
+      assert.equal(usage.totalDictations, 0);
+      assert.equal(tokenStats.allTime.dictations, 0);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('switches active PTT recording into audio-file mode with skipPreflight and skips ASR', async () => {
+    const h = createHarness();
+    try {
+      await h.sm.handlePttDown();
+      assert.equal(h.sm.getState(), 'active_ptt');
+      const sid = h.recordCommands[0].sessionId;
+
+      await h.sm.handleSaveAudioPath();
+      assert.equal(h.sm.getState(), 'processing');
+      assert.equal(h.recordCommands[1].action, 'stop');
+      assert.equal(h.recordCommands[1].skipPreflight, true);
+
+      await h.sm.handleAudioSubmitted({
+        sessionId: sid,
+        wavBuffer: Buffer.alloc(44 + 128, 3),
+        speechDurationMs: 900,
+        totalDurationMs: 1100,
+      });
+
+      assert.equal(h.transcribeCalls.length, 0);
+      assert.equal(h.pasteCalls.length, 1);
+      assert.ok(fs.existsSync(h.pasteCalls[0].text));
+      assert.equal(h.sm.getState(), 'resting');
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('persists WAV in background during normal dictation and separates Paste Last Transcript from Paste Last Recording Path', async () => {
+    const h = createHarness({ asrText: 'language English<asr_text>hello transcript' });
+    try {
+      await h.sm.handleHandsFreeToggle();
+      const sid = h.recordCommands[0].sessionId;
+      await h.sm.handleHandsFreeToggle();
+      await h.sm.handleAudioSubmitted({
+        sessionId: sid,
+        wavBuffer: Buffer.alloc(44 + 320, 5),
+        speechDurationMs: 1000,
+        totalDurationMs: 1500,
+      });
+
+      // Wait briefly for fire-and-forget WAV write
+      await new Promise((r) => setTimeout(r, 40));
+
+      const savedPath = h.db.getLastRecordingPath();
+      assert.ok(savedPath && fs.existsSync(savedPath));
+      assert.equal(h.lastRecordingSavedPaths.at(-1), savedPath);
+
+      // Also record an audio-file entry so it becomes the newest history row
+      await h.sm.handleSaveAudioPath();
+      const sid2 = h.recordCommands[2].sessionId;
+      await h.sm.handleSaveAudioPath();
+      await h.sm.handleAudioSubmitted({
+        sessionId: sid2,
+        wavBuffer: Buffer.alloc(44 + 200, 9),
+        speechDurationMs: 800,
+        totalDurationMs: 1000,
+      });
+
+      const audioPath = h.db.getLastRecordingPath()!;
+      assert.notEqual(audioPath, savedPath);
+
+      h.pasteCalls.length = 0;
+      await h.sm.handlePasteLast();
+      assert.equal(h.pasteCalls.at(-1)?.text, 'hello transcript');
+
+      await h.sm.handlePasteLastRecordingPath();
+      assert.equal(h.pasteCalls.at(-1)?.text, audioPath);
+      assert.equal(h.hudEvents.at(-1)?.toastMessage, 'Audio path pasted');
+
+      // Deleted recording shows friendly alert instead of pasting dead path
+      fs.unlinkSync(audioPath);
+      h.pasteCalls.length = 0;
+      await h.sm.handlePasteLastRecordingPath();
+      assert.equal(h.pasteCalls.length, 0);
+      assert.equal(h.sounds.at(-1), 'alert');
+      assert.equal(h.hudEvents.at(-1)?.toastMessage, 'No saved voice recording found');
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('supports Win+Alt audio-file PTT hold/release, quick-tap debounce, other-key abort, and seamless upgrade to Win+Alt+Space hands-free', async (t) => {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+    const h = createHarness();
+    try {
+      // Quick tap < 500ms cancels cleanly without ASR or error
+      await h.sm.handleAudioPathPttDown();
+      assert.equal(h.sm.getState(), 'active_ptt');
+      assert.equal(h.getPrewarmCalls(), 0);
+      assert.equal(h.hudEvents.at(-1)?.outputMode, 'audio-file');
+      t.mock.timers.tick(150);
+      await h.sm.handleAudioPathPttUp();
+      assert.equal(h.sm.getState(), 'resting');
+      assert.equal(h.recordCommands.at(-1)?.action, 'cancel');
+      assert.equal(h.transcribeCalls.length, 0);
+
+      // Hold Win+Alt > 500ms and release -> saves WAV & pastes path
+      t.mock.timers.tick(700);
+      await h.sm.handleAudioPathPttDown();
+      const sid1 = h.recordCommands.at(-1)!.sessionId;
+      assert.equal(h.recordCommands.at(-1)?.skipPreflight, true);
+      t.mock.timers.tick(800);
+      await h.sm.handleAudioPathPttUp();
+      assert.equal(h.sm.getState(), 'processing');
+      assert.equal(h.recordCommands.at(-1)?.action, 'stop');
+      assert.equal(h.recordCommands.at(-1)?.skipPreflight, true);
+      await h.sm.handleAudioSubmitted({
+        sessionId: sid1,
+        wavBuffer: Buffer.alloc(44 + 160, 4),
+        speechDurationMs: 600,
+        totalDurationMs: 800,
+      });
+      assert.equal(h.transcribeCalls.length, 0);
+      assert.equal(h.pasteCalls.length, 1);
+      assert.ok(fs.existsSync(h.pasteCalls[0].text));
+      assert.equal(h.sounds.at(-1), 'paste');
+      assert.equal(h.hudEvents.at(-1)?.toastMessage, 'Audio path pasted');
+
+      // Other-key abort (e.g. Win+Alt+R Game Bar) cancels cleanly
+      await h.sm.handleAudioPathPttDown();
+      assert.equal(h.sm.getState(), 'active_ptt');
+      await h.sm.handleAudioPathPttOtherKey();
+      assert.equal(h.sm.getState(), 'resting');
+      assert.equal(h.recordCommands.at(-1)?.action, 'cancel');
+      assert.equal(h.hudEvents.at(-1)?.outputMode, 'dictation');
+
+      // Win+Alt held + Win+Alt+Space upgrades seamlessly into hands-free audio-file mode
+      await h.sm.handleAudioPathPttDown();
+      const sid2 = h.recordCommands.at(-1)!.sessionId;
+      t.mock.timers.tick(250);
+      await h.sm.handleSaveAudioPath();
+      assert.equal(h.sm.getState(), 'active_popo');
+      assert.equal(h.sounds.at(-1), 'popoLock');
+      assert.equal(h.hudEvents.at(-1)?.outputMode, 'audio-file');
+
+      // Stray audio-path PTT release does not stop the upgraded hands-free session
+      await h.sm.handleAudioPathPttUp();
+      assert.equal(h.sm.getState(), 'active_popo');
+
+      // Tapping Win+Alt+Space again stops and saves WAV path
+      t.mock.timers.tick(700);
+      await h.sm.handleSaveAudioPath();
+      assert.equal(h.sm.getState(), 'processing');
+      await h.sm.handleAudioSubmitted({
+        sessionId: sid2,
+        wavBuffer: Buffer.alloc(44 + 220, 6),
+        speechDurationMs: 700,
+        totalDurationMs: 950,
+      });
+      assert.equal(h.transcribeCalls.length, 0);
+      assert.equal(h.pasteCalls.length, 2);
+      assert.ok(fs.existsSync(h.pasteCalls[1].text));
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('stops active hands-free normal dictation on Win+Alt+Space, skips ASR, and pastes WAV path', async () => {
+    const h = createHarness();
+    try {
+      await h.sm.handleHandsFreeToggle();
+      assert.equal(h.sm.getState(), 'active_popo');
+      assert.equal(h.hudEvents.at(-1)?.outputMode, 'dictation');
+      const sid = h.recordCommands[0].sessionId;
+
+      await h.sm.handleSaveAudioPath();
+      assert.equal(h.sm.getState(), 'processing');
+      assert.equal(h.recordCommands[1].action, 'stop');
+      assert.equal(h.recordCommands[1].skipPreflight, true);
+
+      await h.sm.handleAudioSubmitted({
+        sessionId: sid,
+        wavBuffer: Buffer.alloc(44 + 190, 8),
+        speechDurationMs: 650,
+        totalDurationMs: 900,
+      });
+
+      assert.equal(h.transcribeCalls.length, 0);
+      assert.equal(h.pasteCalls.length, 1);
+      assert.ok(fs.existsSync(h.pasteCalls[0].text));
+      assert.equal(h.historyAdded[0].mode, 'audio-file');
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('ignores bare Win+Alt down during normal hands-free dictation and skips corpus clips for audio-file sessions', async () => {
+    const h = createHarness();
+    try {
+      await h.sm.handleHandsFreeToggle();
+      assert.equal(h.sm.getState(), 'active_popo');
+      assert.equal(h.hudEvents.at(-1)?.outputMode, 'dictation');
+
+      // Bare Win+Alt down (e.g. start of Win+Alt+R Game Bar) must NOT stop dictation
+      await h.sm.handleAudioPathPttDown();
+      assert.equal(h.sm.getState(), 'active_popo');
+      assert.equal(h.hudEvents.at(-1)?.outputMode, 'dictation');
+      assert.equal(h.recordCommands.length, 1);
+
+      await h.sm.handleCancel();
+
+      // Audio-file session ignores late corpus clip attachment
+      await h.sm.handleSaveAudioPath();
+      const audioSid = h.recordCommands.at(-1)!.sessionId;
+      await h.sm.handleSaveAudioPath();
+      await h.sm.handleAudioSubmitted({
+        sessionId: audioSid,
+        wavBuffer: Buffer.alloc(44 + 128, 7),
+        speechDurationMs: 500,
+        totalDurationMs: 700,
+      });
+      h.sm.attachCorpusClip(audioSid, Buffer.from([1, 2, 3, 4]));
+      assert.equal(h.savedCorpusClips.length, 0);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('prevents out-of-order background saveWav completions from overwriting a newer lastRecordingPath', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'soto-ooo-'));
+    const db = new AppDatabase(path.join(dir, 'flow.sqlite'), 'win32');
+    const savedEvents: string[] = [];
+    const sids: string[] = [];
+    const resolvers: Array<() => void> = [];
+    const fileA = path.join(dir, 'a.wav');
+    const fileB = path.join(dir, 'b.wav');
+    let callIdx = 0;
+
+    const sm = new DictationStateMachine({
+      getSettings: (): AppSettings => db.getSettings(),
+      platform: {
+        kind: 'win32',
+        async start() {},
+        async stop() {},
+        async updateShortcuts() {},
+        async startShortcutCapture() {},
+        async stopShortcutCapture() {},
+        async getForegroundApp() {
+          return { processName: 'notepad.exe', title: 'Untitled', isTerminal: false };
+        },
+        async pasteText() {
+          return { ok: true };
+        },
+        async copyText() {
+          return { ok: true };
+        },
+        async muteOtherAudio() {},
+        async unmuteOtherAudio() {},
+        async getOmarchyEnvironment() {
+          return {} as OmarchyEnvironment;
+        },
+        getHelperPids() {
+          return [];
+        },
+      },
+      asr: {
+        id: 'llama-server',
+        async start() {},
+        async stop() {},
+        async restart() {},
+        async listDevices() {
+          return [];
+        },
+        getStatus(): ModelStatus {
+          return {
+            state: 'ready',
+            engine: 'llama-server',
+            modelName: 'mock',
+            modelPresent: true,
+            mmprojPresent: true,
+            runtimePresent: true,
+            activeDeviceId: 'Vulkan0',
+            activeDeviceName: 'Mock GPU',
+            availableDevices: [],
+          };
+        },
+        async transcribe(): Promise<TranscribeResult> {
+          return { rawText: 'hello', detectedLanguage: 'English', asrLatencyMs: 10 };
+        },
+        onStatusChange() {
+          return () => {};
+        },
+      },
+      db,
+      recordingStore: {
+        resolveExisting: (p) => p ?? null,
+        saveWav() {
+          const target = callIdx++ === 0 ? fileA : fileB;
+          return new Promise((resolve) => {
+            resolvers.push(() =>
+              resolve({ filePath: target, fileName: path.basename(target), bytes: 100 })
+            );
+          });
+        },
+      },
+      sendHudState() {},
+      sendRecordCommand(cmd) {
+        if (cmd.action === 'start') sids.push(cmd.sessionId);
+      },
+      playSound() {},
+      onHistoryAdded() {},
+      onLastRecordingSaved: (p) => savedEvents.push(p),
+    });
+
+    try {
+      // Dictation A kicks off background save A
+      await sm.handleHandsFreeToggle();
+      await sm.handleHandsFreeToggle();
+      await sm.handleAudioSubmitted({
+        sessionId: sids[0],
+        wavBuffer: Buffer.alloc(44 + 100, 1),
+        speechDurationMs: 500,
+        totalDurationMs: 700,
+      });
+
+      // Dictation B kicks off background save B before A completes
+      await sm.handleHandsFreeToggle();
+      await sm.handleHandsFreeToggle();
+      await sm.handleAudioSubmitted({
+        sessionId: sids[1],
+        wavBuffer: Buffer.alloc(44 + 100, 2),
+        speechDurationMs: 500,
+        totalDurationMs: 700,
+      });
+
+      assert.equal(resolvers.length, 2);
+
+      // Resolve B BEFORE A
+      resolvers[1]();
+      await new Promise((r) => setTimeout(r, 10));
+      resolvers[0]();
+      await new Promise((r) => setTimeout(r, 10));
+
+      assert.equal(db.getLastRecordingPath(), fileB);
+      assert.deepEqual(savedEvents, [fileB]);
+    } finally {
+      sm.dispose();
+      db.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('errors cleanly on silent audio-file recording without overwriting previous lastRecordingPath', async () => {
+    const h = createHarness();
+    try {
+      const existing = await h.recordingStore.saveWav(Buffer.alloc(44 + 64, 2));
+      assert.ok(existing);
+      h.db.setLastRecordingPath(existing.filePath);
+
+      await h.sm.handleSaveAudioPath();
+      const sid = h.recordCommands[0].sessionId;
+      await h.sm.handleSaveAudioPath();
+      await h.sm.handleAudioSubmitted({
+        sessionId: sid,
+        wavBuffer: Buffer.alloc(44),
+        speechDurationMs: 0,
+        totalDurationMs: 400,
+        isSilent: true,
+      });
+
+      assert.equal(h.sm.getState(), 'error');
+      assert.equal(h.db.getLastRecordingPath(), existing.filePath);
+      assert.equal(h.pasteCalls.length, 0);
+      assert.equal(h.transcribeCalls.length, 0);
+    } finally {
+      h.cleanup();
+    }
+  });
+});
+
+describe('Enter stops hands-free mode', () => {
+  it('activates Enter hook in normal hands-free dictation and stops, transcribes, and pastes on Enter', async () => {
+    const h = createHarness({ asrText: 'language English<asr_text>stopped with enter' });
+    try {
+      await h.sm.handleHandsFreeToggle();
+      const sid = h.recordCommands[0].sessionId;
+      assert.equal(h.sm.getState(), 'active_popo');
+      assert.deepEqual(h.handsFreeActiveCalls, [true]);
+
+      await h.sm.handleHandsFreeEnter();
+      assert.equal(h.sm.getState(), 'processing');
+      assert.deepEqual(h.handsFreeActiveCalls, [true, false]);
+      assert.equal(h.recordCommands[1].action, 'stop');
+
+      await h.sm.handleAudioSubmitted({
+        sessionId: sid,
+        wavBuffer: Buffer.alloc(44 + 200, 3),
+        speechDurationMs: 600,
+        totalDurationMs: 900,
+      });
+
+      assert.equal(h.transcribeCalls.length, 1);
+      assert.equal(h.pasteCalls.at(-1)?.text, 'stopped with enter');
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('stops hands-free audio-file recording on Enter, skips ASR, saves WAV, and pastes path', async () => {
+    const h = createHarness();
+    try {
+      await h.sm.handleSaveAudioPath();
+      const sid = h.recordCommands[0].sessionId;
+      assert.equal(h.sm.getState(), 'active_popo');
+      assert.deepEqual(h.handsFreeActiveCalls, [true]);
+
+      await h.sm.handleHandsFreeEnter();
+      assert.equal(h.sm.getState(), 'processing');
+      assert.deepEqual(h.handsFreeActiveCalls, [true, false]);
+      assert.equal(h.recordCommands[1].skipPreflight, true);
+
+      await h.sm.handleAudioSubmitted({
+        sessionId: sid,
+        wavBuffer: Buffer.alloc(44 + 180, 9),
+        speechDurationMs: 500,
+        totalDurationMs: 800,
+      });
+
+      assert.equal(h.transcribeCalls.length, 0);
+      assert.equal(h.pasteCalls.length, 1);
+      assert.ok(fs.existsSync(h.pasteCalls[0].text));
+      assert.equal(h.historyAdded[0].mode, 'audio-file');
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('never activates Enter hook when enterStopsHandsFree is false', async () => {
+    const h = createHarness();
+    try {
+      h.db.updateSettings({ enterStopsHandsFree: false });
+      await h.sm.handleHandsFreeToggle();
+      assert.equal(h.sm.getState(), 'active_popo');
+      assert.deepEqual(h.handsFreeActiveCalls, []);
+      await h.sm.handleCancel();
+      assert.deepEqual(h.handsFreeActiveCalls, []);
     } finally {
       h.cleanup();
     }

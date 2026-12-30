@@ -7,6 +7,7 @@ export interface TrayCallbacks {
   onOpenShortcuts: () => void;
   onPasteLast: () => void;
   onCopyLast: () => void;
+  onPasteLastAudioPath: () => void;
   onSelectMic: (deviceId: string) => void;
   onSelectMicProfile: (profile: MicProfile) => void;
   onSelectLanguage: (language: string) => void;
@@ -22,6 +23,7 @@ export class AppTrayController {
   private settings: AppSettings;
   private devices: AudioDeviceOption[] = [{ id: 'default', label: 'System Default Microphone' }];
   private latestHistory: HistoryEntry | null = null;
+  private hasLastRecording = false;
   private callbacks: TrayCallbacks;
 
   constructor(opts: {
@@ -29,12 +31,14 @@ export class AppTrayController {
     activeIconPath: string;
     settings: AppSettings;
     latestHistory: HistoryEntry | null;
+    hasLastRecording?: boolean;
     callbacks: TrayCallbacks;
   }) {
     this.idleIcon = nativeImage.createFromPath(opts.idleIconPath);
     this.activeIcon = nativeImage.createFromPath(opts.activeIconPath);
     this.settings = opts.settings;
     this.latestHistory = opts.latestHistory;
+    this.hasLastRecording = Boolean(opts.hasLastRecording);
     this.callbacks = opts.callbacks;
 
     this.tray = new Tray(this.idleIcon);
@@ -52,6 +56,7 @@ export class AppTrayController {
     settings?: AppSettings;
     devices?: AudioDeviceOption[];
     latestHistory?: HistoryEntry | null;
+    hasLastRecording?: boolean;
     isListening?: boolean;
   }): void {
     if (patch.settings) this.settings = patch.settings;
@@ -62,6 +67,7 @@ export class AppTrayController {
           : [{ id: 'default', label: 'System Default Microphone' }];
     }
     if (patch.latestHistory !== undefined) this.latestHistory = patch.latestHistory;
+    if (patch.hasLastRecording !== undefined) this.hasLastRecording = patch.hasLastRecording;
     if (patch.isListening !== undefined && patch.isListening !== this.isListening) {
       this.isListening = patch.isListening;
       this.tray.setImage(this.isListening ? this.activeIcon : this.idleIcon);
@@ -154,6 +160,12 @@ export class AppTrayController {
         accelerator: this.settings.shortcuts.copyLast || undefined,
         enabled: Boolean(lastText),
         click: () => this.callbacks.onCopyLast(),
+      },
+      {
+        label: 'Paste last recording path',
+        accelerator: this.settings.shortcuts.pasteLastAudioPath || undefined,
+        enabled: this.hasLastRecording,
+        click: () => this.callbacks.onPasteLastAudioPath(),
       },
       { type: 'separator' },
       {

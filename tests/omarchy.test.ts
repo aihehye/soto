@@ -84,7 +84,11 @@ describe('snippet generators', () => {
       lua,
       /hl\.bind\("Alt_R", hl\.dsp\.exec_cmd\("soto-ctl ptt-stop"\), \{ release = true \}\)/
     );
+    assert.match(lua, /hl\.bind\("ALT SHIFT, P", hl\.dsp\.exec_cmd\("soto-ctl audio-path-ptt-down"\)\)/);
+    assert.match(lua, /hl\.bind\("ALT SHIFT, P", hl\.dsp\.exec_cmd\("soto-ctl audio-path-ptt-up"\), \{ release = true \}\)/);
     assert.match(lua, /o\.bind\("ALT \+ SPACE", "Toggle dictation", "soto-ctl toggle"\)/);
+    assert.match(lua, /o\.bind\("ALT \+ SHIFT \+ A", "Save recording path", "soto-ctl save-audio-path"\)/);
+    assert.match(lua, /o\.bind\("ALT \+ SHIFT \+ W", "Paste last recording path", "soto-ctl paste-last-audio-path"\)/);
   });
 
   it('generates Omarchy v4 Lua window rule with no_initial_focus and without no_focus', () => {
@@ -102,7 +106,11 @@ describe('snippet generators', () => {
     const conf = generateOmarchyConfSnippet();
     assert.match(conf, /bind = , Alt_R, exec, soto-ctl ptt-start/);
     assert.match(conf, /bindr = , Alt_R, exec, soto-ctl ptt-stop/);
+    assert.match(conf, /bind = ALT SHIFT, P, exec, soto-ctl audio-path-ptt-down/);
+    assert.match(conf, /bindr = ALT SHIFT, P, exec, soto-ctl audio-path-ptt-up/);
     assert.match(conf, /bindd = ALT, SPACE, Toggle dictation, exec, soto-ctl toggle/);
+    assert.match(conf, /bindd = ALT SHIFT, A, Save recording path, exec, soto-ctl save-audio-path/);
+    assert.match(conf, /bindd = ALT SHIFT, W, Paste last recording path, exec, soto-ctl paste-last-audio-path/);
     assert.match(conf, /windowrule \{/);
     assert.match(conf, /name = soto-hud/);
     assert.match(conf, /match:class = \^\(soto\)\$/);

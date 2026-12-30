@@ -150,6 +150,7 @@ export const HudApp: React.FC = () => {
               deviceId: cmd.deviceId,
               micProfile: cmd.micProfile ?? micProfileRef.current,
               whisperMode: cmd.whisperMode,
+              skipPreflight: cmd.skipPreflight,
               onLevels: (bars) => {
                 if (mounted) setLiveBars(bars);
               },
@@ -223,13 +224,14 @@ export const HudApp: React.FC = () => {
         }
 
         try {
-          const res = await session.stop();
+          const res = await session.stop({ skipPreflight: cmd.skipPreflight });
           const deadMicError =
             res.peakLevel === 0 ? 'Microphone muted or no audio signal detected' : undefined;
           if (deadMicError) {
             setLocalErrorToast(deadMicError);
           }
-          if (res.opusPromise && !deadMicError) {
+          const skipCorpus = Boolean(cmd.skipPreflight);
+          if (!skipCorpus && res.opusPromise && !deadMicError) {
             void res.opusPromise
               .then((opusBuffer) => {
                 if (opusBuffer && opusBuffer.byteLength > 0) {
@@ -243,7 +245,7 @@ export const HudApp: React.FC = () => {
           await window.sotoHud?.submitAudio({
             sessionId: sid,
             wavBuffer: res.wavBuffer,
-            opusBuffer: res.opusBuffer,
+            opusBuffer: skipCorpus ? undefined : res.opusBuffer,
             reusePreflightSeq: res.reusePreflightSeq,
             durationMs: res.durationMs,
             speechDurationMs: res.speechDurationMs,
@@ -501,7 +503,7 @@ export const HudApp: React.FC = () => {
         )}
 
         <div
-          className={`hud-pill state-${payload.state}`}
+          className={`hud-pill state-${payload.state}${payload.outputMode === 'audio-file' && isRecording ? ' mode-audio-file' : ''}`}
           style={pillAccentStyle}
           onMouseEnter={handlePointerEnter}
           onMouseLeave={handlePointerLeave}
@@ -565,8 +567,16 @@ export const HudApp: React.FC = () => {
               <button
                 type="button"
                 className="hud-ctl-btn stop"
-                title="Stop and transcribe"
-                aria-label="Stop and transcribe"
+                title={
+                  payload.outputMode === 'audio-file'
+                    ? 'Stop and paste audio file path'
+                    : 'Stop and transcribe'
+                }
+                aria-label={
+                  payload.outputMode === 'audio-file'
+                    ? 'Stop and paste audio file path'
+                    : 'Stop and transcribe'
+                }
                 onClick={(e) => {
                   e.stopPropagation();
                   void window.sotoHud?.sendAction({ type: 'stop' }).catch(() => {});

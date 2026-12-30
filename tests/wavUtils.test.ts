@@ -532,7 +532,7 @@ test('pickBestGpuDevice prefers CUDA over Vulkan and parseCrispDiagnosticsDevice
   assert.equal(bestVk?.id, 'Vulkan1');
   assert.deepEqual(resolveCrispGpuCliArgs(bestVk), {
     cliArgs: ['--gpu-backend', 'vulkan', '-dev', '1', '-t', '2'],
-    useGpuEnv: true,
+    useGpuEnv: false,
   });
 
   const crispCudaDiag = [

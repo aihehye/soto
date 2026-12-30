@@ -41,6 +41,9 @@ export interface ShortcutsConfig {
   cancel: string;
   pasteLast: string;
   copyLast: string;
+  audioPathPtt: string;
+  saveAudioPath: string;
+  pasteLastAudioPath: string;
   fixInputHotkey: string;
 }
 
@@ -100,6 +103,7 @@ export interface AppSettings {
   customSoundDir: string;
   muteAudioWhileDictating: boolean;
   pauseMediaWhileDictating: boolean;
+  enterStopsHandsFree: boolean;
   restoreClipboardAfterPaste: boolean;
   terminalPasteMode: 'ctrl-shift-v' | 'shift-insert';
   linuxPasteBackend: LinuxPasteBackend;
@@ -149,7 +153,7 @@ export interface RegexRuleEntry {
   modifiedAt: string;
 }
 
-export type HistoryMode = 'dictation' | 'typo-fix';
+export type HistoryMode = 'dictation' | 'typo-fix' | 'audio-file';
 
 export interface HistoryEntry {
   id: string;
@@ -327,6 +331,7 @@ export interface HudPayload {
   dockPosition: DockPosition;
   pushToTalkLabel: string;
   handsFreeLabel: string;
+  outputMode?: 'dictation' | 'audio-file';
   microphoneDeviceId?: string;
   micProfile?: MicProfile;
   toastMessage?: string;

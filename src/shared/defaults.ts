@@ -124,6 +124,9 @@ export function createDefaultSettings(platform: PlatformKind = process.platform 
           cancel: 'Esc',
           pasteLast: 'Alt+Shift+Z',
           copyLast: 'Alt+Shift+X',
+          audioPathPtt: 'Alt+Shift+P',
+          saveAudioPath: 'Alt+Shift+A',
+          pasteLastAudioPath: 'Alt+Shift+W',
           fixInputHotkey: 'Alt+F',
         }
       : {
@@ -132,6 +135,9 @@ export function createDefaultSettings(platform: PlatformKind = process.platform 
           cancel: 'Esc',
           pasteLast: 'Alt+Shift+Z',
           copyLast: 'Alt+Shift+X',
+          audioPathPtt: 'Win+Alt',
+          saveAudioPath: 'Win+Alt+Space',
+          pasteLastAudioPath: 'Alt+Shift+W',
           fixInputHotkey: 'Alt+F',
         },
     language: 'English',
@@ -150,6 +156,7 @@ export function createDefaultSettings(platform: PlatformKind = process.platform 
     customSoundDir: '',
     muteAudioWhileDictating: true,
     pauseMediaWhileDictating: false,
+    enterStopsHandsFree: true,
     restoreClipboardAfterPaste: true,
     terminalPasteMode: 'ctrl-shift-v',
     linuxPasteBackend: 'auto',

@@ -27,10 +27,15 @@ import { SoundResolver } from './sounds/soundResolver';
 import { DictationStateMachine } from './stateMachine';
 import { CorpusStore } from './storage/corpusStore';
 import { AppDatabase } from './storage/db';
+import { RecordingStore } from './storage/recordingStore';
 import { resolveAndMigrateUserDataDir } from './storage/userDataMigration';
 import { AppTrayController } from './tray';
 import { DEFAULT_WORKER_IDLE_UNLOAD_MS, WorkerIdleController } from './workerLifecycle';
-import { createHubWindow, showAndFocusHub } from './windows/hubWindow';
+import {
+  createHubWindow,
+  showAndFocusHub,
+  updateHubTitleBarOverlay,
+} from './windows/hubWindow';
 import { createHudWindow, type HudWindowController } from './windows/hudWindow';
 
 // Prefer `soto` userData dir, migrating legacy `wisper-flow` atomically or falling back if locked.
@@ -260,6 +265,7 @@ async function bootstrap(): Promise<void> {
         const rootDirNow = resolveProjectDir();
         const devUrl = process.env.VITE_DEV_SERVER_URL?.replace(/\/$/, '');
         const iconsDirNow = path.join(rootDirNow, 'assets', 'icons');
+        const settingsNow = db.getSettings();
         hubWindow = createHubWindow({
           preloadPath: path.join(rootDirNow, 'dist', 'preload', 'hubPreload.js'),
           rendererUrl: devUrl,
@@ -269,6 +275,8 @@ async function bootstrap(): Promise<void> {
               ? path.join(iconsDirNow, 'app.ico')
               : path.join(iconsDirNow, 'app.png'),
           startHidden: false,
+          initialTheme: settingsNow.theme,
+          initialPalette: latestPalette,
           isQuitting: () => isQuitting,
           onClosed: () => {
             hubWindow = null;
@@ -333,6 +341,7 @@ async function bootstrap(): Promise<void> {
     : path.join(app.getPath('userData'), 'flow.sqlite');
   db = new AppDatabase(dbPath);
   const corpusStore = new CorpusStore(app.getPath('userData'), db);
+  const recordingStore = new RecordingStore(app.getPath('userData'));
   const initialSettings = db.getSettings();
   const hexCleanupModel = new HexCleanupModelManager(
     app.getPath('userData'), app.getAppPath(), app.isPackaged ? process.resourcesPath : undefined,
@@ -446,6 +455,7 @@ async function bootstrap(): Promise<void> {
     asr: asrProxy,
     db,
     corpusStore,
+    recordingStore,
     sendHudState: (payload) => {
       const settings = db!.getSettings();
       const enriched = { ...payload, palette: latestPalette, theme: settings.theme };
@@ -476,7 +486,12 @@ async function bootstrap(): Promise<void> {
       if (hubWindow && !hubWindow.isDestroyed() && !hubWindow.webContents.isDestroyed()) {
         hubWindow.webContents.send(IPC.EVENT_HISTORY_ADDED, entry);
       }
-      tray?.update({ latestHistory: entry });
+      if (entry.mode !== 'audio-file') {
+        tray?.update({ latestHistory: entry });
+      }
+    },
+    onLastRecordingSaved: () => {
+      tray?.update({ hasLastRecording: true });
     },
     onSuggestionsUpdated: () => {
       if (hubWindow && !hubWindow.isDestroyed() && !hubWindow.webContents.isDestroyed()) {
@@ -509,6 +524,7 @@ async function bootstrap(): Promise<void> {
   registerIpcHandlers({
     db,
     corpusStore,
+    recordingStore,
     platform,
     getAsr: () => asrProxy!,
     switchAsrEngine: async (engine, settings) => {
@@ -559,6 +575,8 @@ async function bootstrap(): Promise<void> {
       rendererHtmlPath: hubHtmlPath,
       iconPath: appIconPath,
       startHidden: startHidden || isSmokeBoot,
+      initialTheme: initialSettings.theme,
+      initialPalette: latestPalette,
       isQuitting: () => isQuitting,
       onClosed: () => {
         hubWindow = null;
@@ -593,7 +611,8 @@ async function bootstrap(): Promise<void> {
     idleIconPath: trayIdleIcon,
     activeIconPath: trayActiveIcon,
     settings: initialSettings,
-    latestHistory: db.getLatestHistory(),
+    latestHistory: db.getLatestHistory({ excludeModes: ['audio-file'] }),
+    hasLastRecording: Boolean(recordingStore.resolveExisting(db.getLastRecordingPath())),
     callbacks: {
       onOpenHub: () => bringHubToFront(),
       onOpenShortcuts: () => {
@@ -611,6 +630,7 @@ async function bootstrap(): Promise<void> {
       },
       onPasteLast: () => void stateMachine?.handlePasteLast(),
       onCopyLast: () => void stateMachine?.handleCopyLast(),
+      onPasteLastAudioPath: () => void stateMachine?.handlePasteLastRecordingPath(),
       onSelectMic: (deviceId) => {
         const next = db!.updateSettings({ microphoneDeviceId: deviceId });
         hubWindow?.webContents.send(IPC.EVENT_SETTINGS_CHANGED, next);
@@ -710,9 +730,15 @@ async function bootstrap(): Promise<void> {
         onPttUp: () => void stateMachine?.handlePttUp(),
         onPttOtherKey: () => void stateMachine?.handlePttOtherKey(),
         onHandsFreePressed: () => void stateMachine?.handleHandsFreeToggle(),
+        onHandsFreeEnterPressed: () => void stateMachine?.handleHandsFreeEnter(),
         onCancelPressed: () => void stateMachine?.handleCancel(),
         onPasteLastPressed: () => void stateMachine?.handlePasteLast(),
         onCopyLastPressed: () => void stateMachine?.handleCopyLast(),
+        onAudioPathPttDown: () => void stateMachine?.handleAudioPathPttDown(),
+        onAudioPathPttUp: () => void stateMachine?.handleAudioPathPttUp(),
+        onAudioPathPttOtherKey: () => void stateMachine?.handleAudioPathPttOtherKey(),
+        onSaveAudioPathPressed: () => void stateMachine?.handleSaveAudioPath(),
+        onPasteLastAudioPathPressed: () => void stateMachine?.handlePasteLastRecordingPath(),
         onFixInputPressed: () => void stateMachine?.handleFixInputBox(),
         onDirectPttStart: () => void stateMachine?.handleDirectPttStart(),
         onDirectPttStop: () => void stateMachine?.handleDirectPttStop(),
@@ -728,6 +754,7 @@ async function bootstrap(): Promise<void> {
         onReloadTheme: () => {
           void platform?.getOmarchyEnvironment().then((env) => {
             latestPalette = env.palette;
+            if (db) updateHubTitleBarOverlay(hubWindow, db.getSettings().theme, latestPalette);
             hubWindow?.webContents.send(IPC.EVENT_OMARCHY_PALETTE, env.palette);
             if (stateMachine) {
               hudController?.window.webContents.send(IPC.EVENT_HUD_STATE, {
@@ -740,6 +767,7 @@ async function bootstrap(): Promise<void> {
         },
         onPaletteChanged: (palette) => {
           latestPalette = palette;
+          if (db) updateHubTitleBarOverlay(hubWindow, db.getSettings().theme, latestPalette);
           hubWindow?.webContents.send(IPC.EVENT_OMARCHY_PALETTE, palette);
           if (stateMachine) {
             hudController?.window.webContents.send(IPC.EVENT_HUD_STATE, {

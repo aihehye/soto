@@ -31,7 +31,9 @@ function computeStreakDays(dayKeys: Set<string>, now: Date): number {
 }
 
 export function computeUsageStats(history: HistoryEntry[]): UsageStats {
-  const dictations = history.filter((entry) => entry.mode !== 'typo-fix');
+  const dictations = history.filter(
+    (entry) => entry.mode !== 'typo-fix' && entry.mode !== 'audio-file'
+  );
   const now = new Date();
   const todayKey = toLocalDateKey(now);
   const activeDays = new Set<string>();
@@ -118,7 +120,9 @@ function resolveEntryTokens(entry: HistoryEntry): {
 }
 
 export function getTokenUsageStats(history: HistoryEntry[]): TokenUsageStats {
-  const dictations = history.filter((entry) => entry.mode !== 'typo-fix');
+  const dictations = history.filter(
+    (entry) => entry.mode !== 'typo-fix' && entry.mode !== 'audio-file'
+  );
   const now = new Date();
   const todayKey = toLocalDateKey(now);
 

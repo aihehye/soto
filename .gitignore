@@ -11,6 +11,7 @@ native/hex-cleanup/soto-hex-cleanup
 demo-video/
 .agents/
 .taste-skill/
+repo-map/
 skills-lock.json
 *.sqlite
 *.db

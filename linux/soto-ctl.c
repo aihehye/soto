@@ -9,7 +9,7 @@
 
 int main(int argc, char **argv) {
     if (argc < 2) {
-        fprintf(stderr, "Usage: soto-ctl <ptt-start|ptt-stop|toggle|cancel|paste-last|copy-last|show-hub|toggle-hud|reload-theme|status>\n");
+        fprintf(stderr, "Usage: soto-ctl <ptt-start|ptt-stop|toggle|cancel|paste-last|copy-last|audio-path-ptt-down|audio-path-ptt-up|save-audio-path|paste-last-audio-path|show-hub|toggle-hud|reload-theme|status>\n");
         return 1;
     }
 

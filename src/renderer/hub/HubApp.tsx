@@ -314,77 +314,81 @@ export const HubApp: React.FC = () => {
     modelStatus?.state === 'starting' ||
     modelStatus?.state === 'error';
 
+  const isWindows =
+    omarchyEnv?.platform === 'win32' ||
+    (typeof navigator !== 'undefined' && /Windows/i.test(navigator.userAgent));
+
   return (
     <div className="hub-shell">
-      <div className="folio-scroll">
-        <div className="folio-column">
-          <header className="folio-header">
+      <header className={`folio-header ${isWindows ? 'platform-win32' : ''}`}>
+        <button
+          type="button"
+          className="folio-brand"
+          onClick={() => setPage('home')}
+          title="Soto — Local voice typing"
+        >
+          <span className="folio-brand-mark" aria-hidden="true" />
+          <span className="folio-brand-title">Soto</span>
+        </button>
+
+        <nav className="folio-nav" aria-label="Primary">
+          {navItems.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              className={`folio-nav-item ${page === item.id ? 'active' : ''}`}
+              onClick={() => setPage(item.id)}
+            >
+              {item.label}
+            </button>
+          ))}
+        </nav>
+
+        <div className="folio-utilities">
+          <button
+            type="button"
+            className={`folio-device-btn ${modelStatus?.state || 'uninitialized'}`}
+            onClick={handleModelBadgeAction}
+            title={`${deviceLabel} · ${stateLabel}`}
+          >
+            <span className={`status-dot ${modelStatus?.state || 'uninitialized'}`} />
+            <span>{showStateChip ? stateLabel : deviceLabel}</span>
+          </button>
+
+          <div className="folio-theme-toggle" role="group" aria-label="Theme">
             <button
               type="button"
-              className="folio-brand"
-              onClick={() => setPage('home')}
-              title="Soto — Local voice typing"
+              className={`folio-theme-btn ${settings.theme === 'light' ? 'active' : ''}`}
+              onClick={() => void updateSettings({ theme: 'light' })}
+              title="Light (Warm stone)"
+              aria-label="Light theme"
             >
-              <span className="folio-brand-mark" aria-hidden="true" />
-              <span className="folio-brand-title">Soto</span>
+              <Sun size={13} />
             </button>
+            <button
+              type="button"
+              className={`folio-theme-btn ${settings.theme === 'dark' ? 'active' : ''}`}
+              onClick={() => void updateSettings({ theme: 'dark' })}
+              title="Dark (Charcoal stone)"
+              aria-label="Dark theme"
+            >
+              <Moon size={13} />
+            </button>
+            <button
+              type="button"
+              className={`folio-theme-btn ${isOmarchyTheme ? 'active' : ''}`}
+              onClick={() => void updateSettings({ theme: 'omarchy' })}
+              title="Sync with Omarchy palette"
+              aria-label="Omarchy theme"
+            >
+              {omarchyEnv?.isOmarchy ? <Palette size={13} /> : <Laptop size={13} />}
+            </button>
+          </div>
+        </div>
+      </header>
 
-            <nav className="folio-nav" aria-label="Primary">
-              {navItems.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  className={`folio-nav-item ${page === item.id ? 'active' : ''}`}
-                  onClick={() => setPage(item.id)}
-                >
-                  {item.label}
-                </button>
-              ))}
-            </nav>
-
-            <div className="folio-utilities">
-              <button
-                type="button"
-                className={`folio-device-btn ${modelStatus?.state || 'uninitialized'}`}
-                onClick={handleModelBadgeAction}
-                title={`${deviceLabel} · ${stateLabel}`}
-              >
-                <span className={`status-dot ${modelStatus?.state || 'uninitialized'}`} />
-                <span>{showStateChip ? stateLabel : deviceLabel}</span>
-              </button>
-
-              <div className="folio-theme-toggle" role="group" aria-label="Theme">
-                <button
-                  type="button"
-                  className={`folio-theme-btn ${settings.theme === 'light' ? 'active' : ''}`}
-                  onClick={() => void updateSettings({ theme: 'light' })}
-                  title="Light (Warm stone)"
-                  aria-label="Light theme"
-                >
-                  <Sun size={13} />
-                </button>
-                <button
-                  type="button"
-                  className={`folio-theme-btn ${settings.theme === 'dark' ? 'active' : ''}`}
-                  onClick={() => void updateSettings({ theme: 'dark' })}
-                  title="Dark (Charcoal stone)"
-                  aria-label="Dark theme"
-                >
-                  <Moon size={13} />
-                </button>
-                <button
-                  type="button"
-                  className={`folio-theme-btn ${isOmarchyTheme ? 'active' : ''}`}
-                  onClick={() => void updateSettings({ theme: 'omarchy' })}
-                  title="Sync with Omarchy palette"
-                  aria-label="Omarchy theme"
-                >
-                  {omarchyEnv?.isOmarchy ? <Palette size={13} /> : <Laptop size={13} />}
-                </button>
-              </div>
-            </div>
-          </header>
-
+      <div className="folio-scroll">
+        <div className="folio-column">
           {modelStatus?.state === 'downloading' && modelStatus.downloadProgress && (
             <div className="folio-download-bar" role="status" aria-live="polite">
               <span>

@@ -278,6 +278,24 @@ export class WindowsBridge implements PlatformBridge {
       case 'copy-last-pressed':
         handlers.onCopyLastPressed();
         break;
+      case 'audio-path-ptt-down':
+        handlers.onAudioPathPttDown?.();
+        break;
+      case 'audio-path-ptt-up':
+        handlers.onAudioPathPttUp?.();
+        break;
+      case 'audio-path-ptt-other-key':
+        handlers.onAudioPathPttOtherKey?.(msg.vk ?? '');
+        break;
+      case 'save-audio-path-pressed':
+        handlers.onSaveAudioPathPressed?.();
+        break;
+      case 'paste-last-audio-path-pressed':
+        handlers.onPasteLastAudioPathPressed?.();
+        break;
+      case 'hands-free-enter-pressed':
+        handlers.onHandsFreeEnterPressed?.();
+        break;
       case 'captured':
         if (typeof msg.shortcut === 'string') {
           handlers.onShortcutCaptured(msg.shortcut);
@@ -347,8 +365,14 @@ export class WindowsBridge implements PlatformBridge {
     });
   }
 
+  setHandsFreeActive(active: boolean): void {
+    if (!this.proc) return;
+    void this.sendCommand('set-hands-free-active', { active }, 1500).catch(() => {});
+  }
+
   async stop(): Promise<void> {
     this.stopping = true;
+    this.setHandsFreeActive(false);
     this.syncFixInputShortcut(undefined);
     setFocusedTextReader(null);
     const child = this.proc;
@@ -392,6 +416,9 @@ export class WindowsBridge implements PlatformBridge {
       cancel: shortcuts.cancel,
       pasteLast: shortcuts.pasteLast,
       copyLast: shortcuts.copyLast,
+      audioPathPtt: shortcuts.audioPathPtt,
+      saveAudioPath: shortcuts.saveAudioPath,
+      pasteLastAudioPath: shortcuts.pasteLastAudioPath,
     });
   }
 

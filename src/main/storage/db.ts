@@ -11,12 +11,14 @@ import type {
   DictionaryEntry,
   DictionarySuggestion,
   HistoryEntry,
+  HistoryMode,
   PlatformKind,
   RegexRuleEntry,
   SnippetEntry,
 } from '../../shared/types';
 
 const SETTINGS_KEY = 'app_settings';
+const LAST_RECORDING_PATH_KEY = 'last_recording_path';
 
 interface DictionaryRow {
   id: string;
@@ -159,7 +161,7 @@ function mapHistoryRow(row: HistoryRow): HistoryEntry {
     tokensEstimated: Boolean(row.tokens_estimated),
     audioPath: row.audio_path ?? null,
     correctedText: row.corrected_text ?? null,
-    mode: row.mode === 'typo-fix' ? 'typo-fix' : 'dictation',
+    mode: row.mode === 'typo-fix' || row.mode === 'audio-file' ? row.mode : 'dictation',
     modelUsed: row.model_used ?? null,
   };
 }
@@ -190,6 +192,10 @@ function mergeSettings(base: AppSettings, patch?: Partial<AppSettings> | null): 
       patch.micProfile === 'quiet' || patch.micProfile === 'noisy'
         ? patch.micProfile
         : base.micProfile,
+    enterStopsHandsFree:
+      typeof patch.enterStopsHandsFree === 'boolean'
+        ? patch.enterStopsHandsFree
+        : base.enterStopsHandsFree,
     shortcuts: {
       ...base.shortcuts,
       ...(patch.shortcuts ?? {}),
@@ -805,7 +811,7 @@ export class AppDatabase {
         entry.tokensEstimated ? 1 : 0,
         entry.audioPath ?? null,
         entry.correctedText ?? null,
-        entry.mode === 'typo-fix' ? 'typo-fix' : 'dictation',
+        entry.mode === 'typo-fix' || entry.mode === 'audio-file' ? entry.mode : 'dictation',
         entry.modelUsed ?? null
       );
 
@@ -838,10 +844,42 @@ export class AppDatabase {
     this.db.exec('DELETE FROM history');
   }
 
-  getLatestHistory(): HistoryEntry | null {
+  getLastRecordingPath(): string | null {
     const row = this.db
-      .prepare('SELECT * FROM history WHERE archived = 0 ORDER BY timestamp DESC, rowid DESC LIMIT 1')
-      .get() as unknown as HistoryRow | undefined;
+      .prepare('SELECT value FROM settings WHERE key = ?')
+      .get(LAST_RECORDING_PATH_KEY) as { value: string } | undefined;
+    const trimmed = row?.value?.trim();
+    return trimmed ? trimmed : null;
+  }
+
+  setLastRecordingPath(filePath: string | null): void {
+    const trimmed = filePath?.trim() || '';
+    if (!trimmed) {
+      this.db.prepare('DELETE FROM settings WHERE key = ?').run(LAST_RECORDING_PATH_KEY);
+      return;
+    }
+    this.db
+      .prepare(
+        `INSERT INTO settings (key, value) VALUES (?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value`
+      )
+      .run(LAST_RECORDING_PATH_KEY, trimmed);
+  }
+
+  getLatestHistory(opts?: { excludeModes?: HistoryMode[] }): HistoryEntry | null {
+    const excludeModes = opts?.excludeModes?.filter(Boolean) ?? [];
+    if (excludeModes.length === 0) {
+      const row = this.db
+        .prepare('SELECT * FROM history WHERE archived = 0 ORDER BY timestamp DESC, rowid DESC LIMIT 1')
+        .get() as unknown as HistoryRow | undefined;
+      return row ? mapHistoryRow(row) : null;
+    }
+    const placeholders = excludeModes.map(() => '?').join(', ');
+    const row = this.db
+      .prepare(
+        `SELECT * FROM history WHERE archived = 0 AND mode NOT IN (${placeholders}) ORDER BY timestamp DESC, rowid DESC LIMIT 1`
+      )
+      .get(...excludeModes) as unknown as HistoryRow | undefined;
     return row ? mapHistoryRow(row) : null;
   }
 

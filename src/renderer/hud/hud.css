@@ -133,6 +133,11 @@ body,
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
 }
 
+.hud-pill.mode-audio-file {
+  border-color: rgba(223, 192, 123, 0.85);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42), 0 0 0 1px rgba(223, 192, 123, 0.2);
+}
+
 /* Vertical pill orientations (dock-left / dock-right) */
 .dock-left .hud-pill,
 .dock-right .hud-pill {

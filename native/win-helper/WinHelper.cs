@@ -33,9 +33,15 @@ namespace SotoHelper
         private static ParsedShortcut _cancel = ParsedShortcut.Parse("Esc");
         private static ParsedShortcut _pasteLast = ParsedShortcut.Parse("Alt+Shift+Z");
         private static ParsedShortcut _copyLast = ParsedShortcut.Parse("Alt+Shift+X");
+        private static ParsedShortcut _audioPathPtt = ParsedShortcut.Parse("Win+Alt");
+        private static ParsedShortcut _saveAudioPath = ParsedShortcut.Parse("Win+Alt+Space");
+        private static ParsedShortcut _pasteLastAudioPath = ParsedShortcut.Parse("Alt+Shift+W");
 
         private static bool _pttActive = false;
         private static bool _pttSwallowedToHandsFree = false;
+        private static bool _audioPathPttActive = false;
+        private static bool _audioPathPttSwallowedToHandsFree = false;
+        private static volatile bool _handsFreeActive = false;
         private static bool _captureMode = false;
         private static readonly HashSet<int> CaptureSeenVks = new HashSet<int>();
 
@@ -80,6 +86,7 @@ namespace SotoHelper
 
         private static void SafeCleanup()
         {
+            _handsFreeActive = false;
             try { StopActiveEditWatch(false, "shutdown"); } catch { }
             try { AudioMuter.UnmuteAll(); } catch { }
             try
@@ -151,9 +158,21 @@ namespace SotoHelper
                         if (cmd.ContainsKey("cancel")) _cancel = ParsedShortcut.Parse(Convert.ToString(cmd["cancel"]));
                         if (cmd.ContainsKey("pasteLast")) _pasteLast = ParsedShortcut.Parse(Convert.ToString(cmd["pasteLast"]));
                         if (cmd.ContainsKey("copyLast")) _copyLast = ParsedShortcut.Parse(Convert.ToString(cmd["copyLast"]));
+                        if (cmd.ContainsKey("audioPathPtt")) _audioPathPtt = ParsedShortcut.Parse(Convert.ToString(cmd["audioPathPtt"]));
+                        if (cmd.ContainsKey("saveAudioPath")) _saveAudioPath = ParsedShortcut.Parse(Convert.ToString(cmd["saveAudioPath"]));
+                        if (cmd.ContainsKey("pasteLastAudioPath")) _pasteLastAudioPath = ParsedShortcut.Parse(Convert.ToString(cmd["pasteLastAudioPath"]));
                         _pttActive = false;
                         _pttSwallowedToHandsFree = false;
+                        _audioPathPttActive = false;
+                        _audioPathPttSwallowedToHandsFree = false;
+                        _handsFreeActive = false;
                     }
+                    Reply(id, new Dictionary<string, object> { { "ok", true } });
+                    break;
+
+                case "set-hands-free-active":
+                    bool hfActive = cmd.ContainsKey("active") && Convert.ToBoolean(cmd["active"]);
+                    SetHandsFreeActive(hfActive);
                     Reply(id, new Dictionary<string, object> { { "ok", true } });
                     break;
 
@@ -363,7 +382,10 @@ namespace SotoHelper
                 bool isUp = msg == NativeMethods.WM_KEYUP || msg == NativeMethods.WM_SYSKEYUP;
                 var hook = Marshal.PtrToStructure<NativeMethods.KBDLLHOOKSTRUCT>(lParam);
                 bool isInjected = (hook.flags & NativeMethods.LLKHF_INJECTED) != 0;
-                if ((isDown || isUp) && ProcessKeyboardEvent((int)hook.vkCode, isDown, isInjected, IsKeyDown, SendWinMenuMaskKey))
+                // On international/en-IN layouts, Right Alt (AltGr) emits a fake VK_LCONTROL with scanCode 0x21D
+                // right before VK_RMENU. Ignore that synthetic Ctrl so Win+RightAlt matches Win+Alt instead of Ctrl+Win.
+                bool isSyntheticAltGrCtrl = hook.vkCode == NativeMethods.VK_LCONTROL && hook.scanCode == 0x21D;
+                if (!isSyntheticAltGrCtrl && (isDown || isUp) && ProcessKeyboardEvent((int)hook.vkCode, isDown, isInjected, IsKeyDown, SendWinMenuMaskKey))
                 {
                     return (IntPtr)1;
                 }
@@ -373,6 +395,14 @@ namespace SotoHelper
                 }
             }
             return NativeMethods.CallNextHookEx(_kbHook, nCode, wParam, lParam);
+        }
+
+        internal static void SetHandsFreeActive(bool active)
+        {
+            lock (ShortcutLock)
+            {
+                _handsFreeActive = active;
+            }
         }
 
         internal static bool ProcessKeyboardEvent(int vk, bool isDown, bool isInjected, Predicate<int> isKeyDown, Action maskWinMenu = null)
@@ -414,6 +444,14 @@ namespace SotoHelper
 
                         if (newlyPressed)
                         {
+                            // Bare Enter while in hands-free mode stops recording and auto-pastes without leaking a newline.
+                            if (_handsFreeActive && vk == NativeMethods.VK_RETURN && PressedVks.Count == 1)
+                            {
+                                swallow = true;
+                                SwallowedTriggerVks.Add(vk);
+                                _handsFreeActive = false;
+                                Emit(new Dictionary<string, object> { { "event", "hands-free-enter-pressed" } });
+                            }
                             if (_cancel != null && _cancel.MatchesExact(PressedVks))
                             {
                                 if (HasWinPressed(PressedVks)) shouldMaskWin = true;
@@ -431,8 +469,14 @@ namespace SotoHelper
                                 if (HasWinPressed(PressedVks)) shouldMaskWin = true;
                                 Emit(new Dictionary<string, object> { { "event", "copy-last-pressed" } });
                             }
+                            if (_pasteLastAudioPath != null && _pasteLastAudioPath.MatchesExact(PressedVks))
+                            {
+                                if (!IsModifierVk(vk)) { swallow = true; SwallowedTriggerVks.Add(vk); }
+                                if (HasWinPressed(PressedVks)) shouldMaskWin = true;
+                                Emit(new Dictionary<string, object> { { "event", "paste-last-audio-path-pressed" } });
+                            }
 
-                            // Check handsFree before OtherShortcut so Ctrl+Win+Space transitions cleanly
+                            // Check handsFree and saveAudioPath before PTT/other-key so Ctrl+Win+Space and Win+Alt+Space transition cleanly
                             if (_handsFree != null && _handsFree.MatchesExact(PressedVks))
                             {
                                 if (!IsModifierVk(vk)) { swallow = true; SwallowedTriggerVks.Add(vk); }
@@ -444,17 +488,45 @@ namespace SotoHelper
                                 if (HasWinPressed(PressedVks)) shouldMaskWin = true;
                                 Emit(new Dictionary<string, object> { { "event", "hands-free-pressed" } });
                             }
-                            else if (_ptt != null && _ptt.ContainsVk(vk) && _ptt.MatchesActive(PressedVks) && !_pttActive && !_pttSwallowedToHandsFree)
+                            else if (_saveAudioPath != null && _saveAudioPath.MatchesExact(PressedVks))
+                            {
+                                if (!IsModifierVk(vk)) { swallow = true; SwallowedTriggerVks.Add(vk); }
+                                if (_audioPathPttActive || (_audioPathPtt != null && _audioPathPtt.MatchesActive(PressedVks)))
+                                {
+                                    _audioPathPttSwallowedToHandsFree = true;
+                                }
+                                if (_pttActive || (_ptt != null && _ptt.MatchesActive(PressedVks)))
+                                {
+                                    _pttSwallowedToHandsFree = true;
+                                }
+                                _audioPathPttActive = false;
+                                _pttActive = false;
+                                if (HasWinPressed(PressedVks) || HasAltPressed(PressedVks)) shouldMaskWin = true;
+                                Emit(new Dictionary<string, object> { { "event", "save-audio-path-pressed" } });
+                            }
+                            else if (_ptt != null && _ptt.ContainsVk(vk) && _ptt.MatchesActive(PressedVks) && !_pttActive && !_pttSwallowedToHandsFree && !_audioPathPttActive)
                             {
                                 _pttActive = true;
                                 if (HasWinPressed(PressedVks)) shouldMaskWin = true;
                                 Emit(new Dictionary<string, object> { { "event", "ptt-down" } });
+                            }
+                            else if (_audioPathPtt != null && _audioPathPtt.ContainsVk(vk) && _audioPathPtt.MatchesExact(PressedVks) && !_audioPathPttActive && !_audioPathPttSwallowedToHandsFree && !_pttActive)
+                            {
+                                _audioPathPttActive = true;
+                                if (HasWinPressed(PressedVks) || HasAltPressed(PressedVks)) shouldMaskWin = true;
+                                Emit(new Dictionary<string, object> { { "event", "audio-path-ptt-down" } });
                             }
                             else if (_pttActive && !IsPartOfShortcut(vk, _ptt) && !IsModifierVk(vk))
                             {
                                 // User pressed another key while holding PTT (e.g. Ctrl+Win+D or arrows)
                                 _pttActive = false;
                                 Emit(new Dictionary<string, object> { { "event", "ptt-other-key" }, { "vk", vk } });
+                            }
+                            else if (_audioPathPttActive && !IsPartOfShortcut(vk, _audioPathPtt) && !IsModifierVk(vk))
+                            {
+                                // User pressed another key while holding Win+Alt (e.g. Win+Alt+R Game Bar, Win+Alt+B Auto HDR)
+                                _audioPathPttActive = false;
+                                Emit(new Dictionary<string, object> { { "event", "audio-path-ptt-other-key" }, { "vk", vk } });
                             }
                         }
                     }
@@ -494,6 +566,18 @@ namespace SotoHelper
                     {
                         _pttSwallowedToHandsFree = false;
                     }
+
+                    if (_audioPathPttActive && (_audioPathPtt == null || !_audioPathPtt.MatchesActive(PressedVks)))
+                    {
+                        _audioPathPttActive = false;
+                        shouldMaskWin = true;
+                        Emit(new Dictionary<string, object> { { "event", "audio-path-ptt-up" } });
+                    }
+
+                    if (_audioPathPtt == null || !_audioPathPtt.MatchesActive(PressedVks))
+                    {
+                        _audioPathPttSwallowedToHandsFree = false;
+                    }
                 }
             }
 
@@ -508,6 +592,11 @@ namespace SotoHelper
         private static bool HasWinPressed(HashSet<int> pressed)
         {
             return pressed.Contains(NativeMethods.VK_LWIN) || pressed.Contains(NativeMethods.VK_RWIN);
+        }
+
+        private static bool HasAltPressed(HashSet<int> pressed)
+        {
+            return pressed.Contains(NativeMethods.VK_LMENU) || pressed.Contains(NativeMethods.VK_RMENU) || pressed.Contains(NativeMethods.VK_MENU);
         }
 
         private static bool HasAnyModifierPressed(HashSet<int> pressed)
@@ -558,6 +647,15 @@ namespace SotoHelper
             if (_ptt == null || !_ptt.MatchesActive(PressedVks))
             {
                 _pttSwallowedToHandsFree = false;
+            }
+            if (_audioPathPttActive && (_audioPathPtt == null || !_audioPathPtt.MatchesActive(PressedVks)))
+            {
+                _audioPathPttActive = false;
+                Emit(new Dictionary<string, object> { { "event", "audio-path-ptt-other-key" } });
+            }
+            if (_audioPathPtt == null || !_audioPathPtt.MatchesActive(PressedVks))
+            {
+                _audioPathPttSwallowedToHandsFree = false;
             }
         }
 
@@ -613,10 +711,29 @@ namespace SotoHelper
                                 {
                                     Emit(new Dictionary<string, object> { { "event", "hands-free-pressed" } });
                                 }
-                                else if (_ptt != null && _ptt.ContainsVk(vk) && _ptt.MatchesActive(PressedVks) && !_pttActive && !_pttSwallowedToHandsFree)
+                                else if (_saveAudioPath != null && _saveAudioPath.MatchesExact(PressedVks))
+                                {
+                                    if (_audioPathPttActive || (_audioPathPtt != null && _audioPathPtt.MatchesActive(PressedVks)))
+                                    {
+                                        _audioPathPttSwallowedToHandsFree = true;
+                                    }
+                                    if (_pttActive || (_ptt != null && _ptt.MatchesActive(PressedVks)))
+                                    {
+                                        _pttSwallowedToHandsFree = true;
+                                    }
+                                    _audioPathPttActive = false;
+                                    _pttActive = false;
+                                    Emit(new Dictionary<string, object> { { "event", "save-audio-path-pressed" } });
+                                }
+                                else if (_ptt != null && _ptt.ContainsVk(vk) && _ptt.MatchesActive(PressedVks) && !_pttActive && !_pttSwallowedToHandsFree && !_audioPathPttActive)
                                 {
                                     _pttActive = true;
                                     Emit(new Dictionary<string, object> { { "event", "ptt-down" } });
+                                }
+                                else if (_audioPathPtt != null && _audioPathPtt.ContainsVk(vk) && _audioPathPtt.MatchesExact(PressedVks) && !_audioPathPttActive && !_audioPathPttSwallowedToHandsFree && !_pttActive)
+                                {
+                                    _audioPathPttActive = true;
+                                    Emit(new Dictionary<string, object> { { "event", "audio-path-ptt-down" } });
                                 }
                             }
                         }
@@ -627,6 +744,19 @@ namespace SotoHelper
                             {
                                 _pttActive = false;
                                 Emit(new Dictionary<string, object> { { "event", "ptt-up" } });
+                            }
+                            if (_ptt == null || !_ptt.MatchesActive(PressedVks))
+                            {
+                                _pttSwallowedToHandsFree = false;
+                            }
+                            if (_audioPathPttActive && (_audioPathPtt == null || !_audioPathPtt.MatchesActive(PressedVks)))
+                            {
+                                _audioPathPttActive = false;
+                                Emit(new Dictionary<string, object> { { "event", "audio-path-ptt-up" } });
+                            }
+                            if (_audioPathPtt == null || !_audioPathPtt.MatchesActive(PressedVks))
+                            {
+                                _audioPathPttSwallowedToHandsFree = false;
                             }
                         }
                     }

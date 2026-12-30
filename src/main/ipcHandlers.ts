@@ -32,9 +32,10 @@ import type { HexCleanupRunner } from './pipeline/hexCleanupRunner';
 import type { QwenCorrectorRunner } from './pipeline/qwenCorrector';
 import type { CorpusStore } from './storage/corpusStore';
 import type { AppDatabase } from './storage/db';
+import type { RecordingStore } from './storage/recordingStore';
 import { computeUsageStats, getTokenUsageStats } from './storage/stats';
 import type { AppTrayController } from './tray';
-import { showAndFocusHub } from './windows/hubWindow';
+import { showAndFocusHub, updateHubTitleBarOverlay } from './windows/hubWindow';
 import type { HudWindowController } from './windows/hudWindow';
 import type {
   HistoryListQuery,
@@ -52,6 +53,7 @@ const execFileAsync = promisify(execFile);
 export interface AppRuntimeContext {
   db: AppDatabase;
   corpusStore?: CorpusStore;
+  recordingStore?: RecordingStore;
   platform: PlatformBridge;
   getAsr: () => AsrBackend;
   switchAsrEngine: (engine: 'llama-server' | 'crispasr', settings: AppSettings) => Promise<void>;
@@ -171,6 +173,10 @@ export function registerIpcHandlers(ctx: AppRuntimeContext): void {
       await ctx.platform.updateShortcuts(next.shortcuts);
     }
 
+    if (prev.enterStopsHandsFree !== next.enterStopsHandsFree) {
+      ctx.stateMachine.syncHandsFreeEnterSetting();
+    }
+
     if (
       prev.asrEngine !== next.asrEngine ||
       prev.gpuDeviceId !== next.gpuDeviceId ||
@@ -197,6 +203,7 @@ export function registerIpcHandlers(ctx: AppRuntimeContext): void {
     }
 
     if (prev.theme !== next.theme) {
+      updateHubTitleBarOverlay(ctx.getHubWindow(), next.theme, ctx.getLatestPalette());
       const hudWin = ctx.getHudController()?.window;
       if (hudWin && !hudWin.isDestroyed() && !hudWin.webContents.isDestroyed()) {
         hudWin.webContents.send(IPC.EVENT_HUD_STATE, {
@@ -543,11 +550,17 @@ export function registerIpcHandlers(ctx: AppRuntimeContext): void {
       case 'stop':
         await ctx.stateMachine.handleHandsFreeToggle();
         break;
+      case 'stop-save-audio':
+        await ctx.stateMachine.handleSaveAudioPath();
+        break;
       case 'cancel':
         await ctx.stateMachine.handleCancel();
         break;
       case 'paste-last':
         await ctx.stateMachine.handlePasteLast();
+        break;
+      case 'paste-last-audio-path':
+        await ctx.stateMachine.handlePasteLastRecordingPath();
         break;
       case 'open-hub': {
         const hub = ctx.getHubWindow();
@@ -695,7 +708,10 @@ export function registerIpcHandlers(ctx: AppRuntimeContext): void {
     const hudWin = ctx.getHudController()?.window;
     const settings = ctx.db.getSettings();
     const devices = ctx.getAudioDevices();
-    const latest = ctx.db.getLatestHistory();
+    const latest = ctx.db.getLatestHistory({ excludeModes: ['audio-file'] });
+    const lastRecordingPath = ctx.recordingStore
+      ? ctx.recordingStore.resolveExisting(ctx.db.getLastRecordingPath())
+      : ctx.db.getLastRecordingPath();
     const topLangs = ['auto', 'English', 'Hindi', 'Spanish', 'French', 'German', 'Japanese'];
 
     const menu = Menu.buildFromTemplate([
@@ -704,9 +720,18 @@ export function registerIpcHandlers(ctx: AppRuntimeContext): void {
         click: () => void ctx.stateMachine.handleHandsFreeToggle(),
       },
       {
+        label: 'Record / Save Audio File Path',
+        click: () => void ctx.stateMachine.handleSaveAudioPath(),
+      },
+      {
         label: 'Paste last transcript',
         enabled: Boolean(latest),
         click: () => void ctx.stateMachine.handlePasteLast(),
+      },
+      {
+        label: 'Paste last recording path',
+        enabled: Boolean(lastRecordingPath),
+        click: () => void ctx.stateMachine.handlePasteLastRecordingPath(),
       },
       { type: 'separator' },
       {

@@ -24,6 +24,7 @@ import type { AsrBackend } from './asr/types';
 import type { ForegroundAppInfo, NativeEditObservedEvent, PlatformBridge } from './platform/types';
 import type { CorpusStore } from './storage/corpusStore';
 import type { AppDatabase } from './storage/db';
+import type { RecordingStore } from './storage/recordingStore';
 
 export interface StateMachineDeps {
   getSettings: () => AppSettings;
@@ -34,6 +35,7 @@ export interface StateMachineDeps {
   qwenCorrector?: (request: QwenCorrectorRequest) => Promise<string | QwenCorrectorResult>;
   llmEvalLogger?: Pick<LlmEvalLogger, 'logDictation' | 'logUserEdit'>;
   corpusStore?: Pick<CorpusStore, 'saveClip'>;
+  recordingStore?: Pick<RecordingStore, 'saveWav' | 'resolveExisting'>;
   sendHudState: (payload: HudPayload) => void;
   sendRecordCommand: (cmd: {
     action: 'start' | 'stop' | 'cancel';
@@ -41,9 +43,11 @@ export interface StateMachineDeps {
     deviceId: string;
     whisperMode: boolean;
     micProfile?: MicProfile;
+    skipPreflight?: boolean;
   }) => void;
   playSound: (slot: SoundSlot) => void;
   onHistoryAdded: (entry: HistoryEntry) => void;
+  onLastRecordingSaved?: (filePath: string) => void;
   onSuggestionsUpdated?: () => void;
   onDictionaryChanged?: () => void;
   getExtraExcludePids?: () => number[];
@@ -220,6 +224,10 @@ export class DictationStateMachine {
   private shortTapStreak = 0;
   private popoStartedByPttDoubleTap = false;
   private lastPopoStoppedByPttAt = 0;
+  private lastAudioPathTapAt = 0;
+  private audioPathShortTapStreak = 0;
+  private audioPathPopoStartedByPttDoubleTap = false;
+  private lastAudioPathPopoStoppedByPttAt = 0;
   private activeForegroundApp: ForegroundAppInfo | null = null;
   private foregroundAppPromise: Promise<ForegroundAppInfo> | null = null;
   private warnTimer: ReturnType<typeof setTimeout> | null = null;
@@ -244,6 +252,11 @@ export class DictationStateMachine {
   private activePreflight: ActivePreflight | null = null;
   private pendingCorpusBySession = new Map<string, Buffer>();
   private completedHistoryBySession = new Map<string, string>();
+  private audioFileSessionIds = new Set<string>();
+  private pendingOutputMode: 'dictation' | 'audio-file' = 'dictation';
+  private recordingSaveSeq = 0;
+  private latestAppliedRecordingSeq = 0;
+  private handsFreeEnterHookActive = false;
   private disposed = false;
 
   constructor(deps: StateMachineDeps) {
@@ -262,6 +275,7 @@ export class DictationStateMachine {
       dockPosition: settings.dockPosition,
       pushToTalkLabel: settings.shortcuts.pushToTalk,
       handsFreeLabel: settings.shortcuts.handsFree,
+      outputMode: this.pendingOutputMode,
       microphoneDeviceId: settings.microphoneDeviceId,
       micProfile: settings.micProfile,
       learnedNotice: this.activeLearnedNotice ?? undefined,
@@ -538,19 +552,47 @@ export class DictationStateMachine {
   private emitRecordCommand(
     action: 'start' | 'stop' | 'cancel',
     sessionId: string,
-    settings: AppSettings
+    settings: AppSettings,
+    skipPreflight?: boolean
   ): void {
-    this.deps.sendRecordCommand({
+    const cmd: {
+      action: 'start' | 'stop' | 'cancel';
+      sessionId: string;
+      deviceId: string;
+      whisperMode: boolean;
+      micProfile?: MicProfile;
+      skipPreflight?: boolean;
+    } = {
       action,
       sessionId,
       deviceId: settings.microphoneDeviceId,
       whisperMode: settings.micProfile === 'quiet' || settings.whisperModeBoost,
       micProfile: settings.micProfile,
-    });
+    };
+    if (skipPreflight) {
+      cmd.skipPreflight = true;
+    }
+    this.deps.sendRecordCommand(cmd);
+  }
+
+  private syncHandsFreeEnterHook(): void {
+    const shouldBeActive =
+      !this.disposed &&
+      this.state === 'active_popo' &&
+      Boolean(this.deps.getSettings().enterStopsHandsFree);
+    if (shouldBeActive === this.handsFreeEnterHookActive) return;
+    this.handsFreeEnterHookActive = shouldBeActive;
+    this.deps.platform.setHandsFreeActive?.(shouldBeActive);
+  }
+
+  syncHandsFreeEnterSetting(): void {
+    if (this.disposed) return;
+    this.syncHandsFreeEnterHook();
   }
 
   private emitHudState(toast?: { message: string; kind: 'info' | 'warning' | 'error' }): void {
     if (this.disposed) return;
+    this.syncHandsFreeEnterHook();
     const payload = this.getCurrentPayload();
     if (toast) {
       payload.toastMessage = toast.message;
@@ -689,6 +731,7 @@ export class DictationStateMachine {
     if (
       this.disposed ||
       !this.sessionId ||
+      this.pendingOutputMode === 'audio-file' ||
       payload.sessionId !== this.sessionId ||
       (this.state !== 'active_ptt' && this.state !== 'active_popo') ||
       payload.wavBuffer.length === 0
@@ -740,8 +783,14 @@ export class DictationStateMachine {
     }
   }
 
-  private async startRecordingSession(mode: 'active_ptt' | 'active_popo'): Promise<void> {
-    this.deps.onPrewarmWorkers?.();
+  private async startRecordingSession(
+    mode: 'active_ptt' | 'active_popo',
+    opts?: { outputMode?: 'dictation' | 'audio-file' }
+  ): Promise<void> {
+    const outputMode = opts?.outputMode ?? 'dictation';
+    if (outputMode !== 'audio-file') {
+      this.deps.onPrewarmWorkers?.();
+    }
     // Flush any pending manual correction from the previous dictation before starting a new one
     if (this.activePasteWatch && this.deps.platform.stopEditWatch) {
       void this.deps.platform.stopEditWatch(true, 'new-dictation').catch(() => {});
@@ -758,6 +807,7 @@ export class DictationStateMachine {
     const sessionId = crypto.randomUUID();
     const startedAt = Date.now();
 
+    this.pendingOutputMode = outputMode;
     this.state = mode;
     this.sessionId = sessionId;
     this.recordingStartedAt = startedAt;
@@ -775,8 +825,12 @@ export class DictationStateMachine {
       .catch(() => FALLBACK_APP);
 
     this.deps.playSound(mode === 'active_popo' ? 'popoLock' : 'start');
-    this.emitRecordCommand('start', sessionId, settings);
-    this.emitHudState();
+    this.emitRecordCommand('start', sessionId, settings, outputMode === 'audio-file');
+    this.emitHudState(
+      outputMode === 'audio-file'
+        ? { message: 'Recording audio file…', kind: 'info' }
+        : undefined
+    );
 
     this.warnTimer = setTimeout(() => {
       if (this.disposed || this.sessionId !== sessionId) return;
@@ -797,17 +851,19 @@ export class DictationStateMachine {
     await Promise.all([this.muteAudioIfNeeded(settings), this.foregroundAppPromise]);
   }
 
-  private async stopRecordingForProcessing(): Promise<void> {
+  private async stopRecordingForProcessing(opts?: { skipPreflight?: boolean }): Promise<void> {
     if (this.disposed || !this.sessionId) return;
     if (this.state !== 'active_ptt' && this.state !== 'active_popo') return;
 
     this.clearSessionTimers();
     const settings = this.deps.getSettings();
     const activeSessionId = this.sessionId;
+    const skipPreflight = Boolean(opts?.skipPreflight || this.pendingOutputMode === 'audio-file');
 
     this.state = 'processing';
+    this.syncHandsFreeEnterHook();
     this.deps.playSound('stop');
-    this.emitRecordCommand('stop', activeSessionId, settings);
+    this.emitRecordCommand('stop', activeSessionId, settings, skipPreflight);
     this.emitHudState();
 
     // Unmute in background so COM/pactl round-trips never delay stop-command delivery or ASR.
@@ -817,6 +873,7 @@ export class DictationStateMachine {
   private enterErrorState(message: string): void {
     this.clearSessionTimers();
     this.clearErrorResetTimer();
+    this.pendingOutputMode = 'dictation';
     this.sessionId = null;
     this.recordingStartedAt = null;
     this.state = 'error';
@@ -861,7 +918,7 @@ export class DictationStateMachine {
 
   async handlePttUp(): Promise<void> {
     if (this.disposed) return;
-    if (this.state !== 'active_ptt') {
+    if (this.state !== 'active_ptt' || this.pendingOutputMode !== 'dictation') {
       this.popoStartedByPttDoubleTap = false;
       return;
     }
@@ -877,6 +934,7 @@ export class DictationStateMachine {
 
       this.lastTapAt = now;
       this.shortTapStreak += 1;
+      this.pendingOutputMode = 'dictation';
       this.sessionId = null;
       this.recordingStartedAt = null;
       this.activeForegroundApp = null;
@@ -961,8 +1019,204 @@ export class DictationStateMachine {
     await this.startRecordingSession('active_popo');
   }
 
+  async handleAudioPathPttDown(): Promise<void> {
+    if (this.disposed) return;
+    if (this.state === 'active_ptt' || this.state === 'processing') return;
+
+    if (this.state === 'active_popo') {
+      if (this.pendingOutputMode !== 'audio-file') {
+        // Ignore bare Win+Alt during normal hands-free dictation so Win+Alt+R (Game Bar) etc. never misfire.
+        return;
+      }
+      this.lastAudioPathPopoStoppedByPttAt = Date.now();
+      this.audioPathPopoStartedByPttDoubleTap = false;
+      this.abortActivePreflight();
+      await this.stopRecordingForProcessing({ skipPreflight: true });
+      return;
+    }
+
+    const now = Date.now();
+    const isDoubleTap =
+      this.lastAudioPathTapAt > 0 && now - this.lastAudioPathTapAt <= DOUBLE_TAP_WINDOW_MS;
+
+    if (isDoubleTap) {
+      this.lastAudioPathTapAt = 0;
+      this.audioPathShortTapStreak = 0;
+      this.audioPathPopoStartedByPttDoubleTap = true;
+      await this.startRecordingSession('active_popo', { outputMode: 'audio-file' });
+      return;
+    }
+
+    this.audioPathPopoStartedByPttDoubleTap = false;
+    await this.startRecordingSession('active_ptt', { outputMode: 'audio-file' });
+  }
+
+  async handleAudioPathPttUp(): Promise<void> {
+    if (this.disposed) return;
+    if (this.state !== 'active_ptt' || this.pendingOutputMode !== 'audio-file') {
+      this.audioPathPopoStartedByPttDoubleTap = false;
+      return;
+    }
+
+    const now = Date.now();
+    const elapsed = now - (this.recordingStartedAt ?? now);
+
+    if (elapsed < DICTATION_DEBOUNCE_MS) {
+      this.clearSessionTimers();
+      this.abortActivePreflight();
+      const cancelledSessionId = this.sessionId;
+      const settings = this.deps.getSettings();
+
+      this.lastAudioPathTapAt = now;
+      this.audioPathShortTapStreak += 1;
+      this.pendingOutputMode = 'dictation';
+      this.sessionId = null;
+      this.recordingStartedAt = null;
+      this.activeForegroundApp = null;
+      this.state = this.computeIdleState();
+
+      if (cancelledSessionId) {
+        this.emitRecordCommand('cancel', cancelledSessionId, settings);
+      }
+
+      if (this.audioPathShortTapStreak >= 2) {
+        this.audioPathShortTapStreak = 0;
+        const pttLabel = settings.shortcuts.audioPathPtt || 'Win+Alt';
+        const hfLabel = settings.shortcuts.saveAudioPath || 'Win+Alt+Space';
+        this.emitHudState({
+          message: `Hold ${pttLabel} for audio path, or press ${hfLabel} for hands-free`,
+          kind: 'info',
+        });
+      } else {
+        this.emitHudState();
+      }
+
+      await this.unmuteAudioSafely();
+      this.deps.onDictationIdle?.();
+      return;
+    }
+
+    this.lastAudioPathTapAt = 0;
+    this.audioPathShortTapStreak = 0;
+    await this.stopRecordingForProcessing({ skipPreflight: true });
+  }
+
+  async handleAudioPathPttOtherKey(): Promise<void> {
+    if (this.disposed || this.state !== 'active_ptt' || this.pendingOutputMode !== 'audio-file') {
+      return;
+    }
+
+    this.clearSessionTimers();
+    this.abortActivePreflight();
+    const cancelledSessionId = this.sessionId;
+    const settings = this.deps.getSettings();
+
+    this.lastAudioPathTapAt = 0;
+    this.audioPathShortTapStreak = 0;
+    this.audioPathPopoStartedByPttDoubleTap = false;
+    this.lastAudioPathPopoStoppedByPttAt = 0;
+    this.pendingOutputMode = 'dictation';
+    this.sessionId = null;
+    this.recordingStartedAt = null;
+    this.activeForegroundApp = null;
+    this.state = this.computeIdleState();
+    this.deps.onDictationIdle?.();
+
+    if (cancelledSessionId) {
+      this.emitRecordCommand('cancel', cancelledSessionId, settings);
+    }
+
+    this.emitHudState();
+    await this.unmuteAudioSafely();
+    this.deps.onDictationIdle?.();
+  }
+
+  async handleHandsFreeEnter(): Promise<void> {
+    if (this.disposed || this.state !== 'active_popo') return;
+    this.handsFreeEnterHookActive = false;
+    this.deps.platform.setHandsFreeActive?.(false);
+    this.popoStartedByPttDoubleTap = false;
+    this.audioPathPopoStartedByPttDoubleTap = false;
+    this.lastTapAt = 0;
+    this.shortTapStreak = 0;
+    this.lastAudioPathTapAt = 0;
+    this.audioPathShortTapStreak = 0;
+    await this.stopRecordingForProcessing({
+      skipPreflight: this.pendingOutputMode === 'audio-file',
+    });
+  }
+
+  async handleSaveAudioPath(): Promise<void> {
+    if (this.disposed || this.state === 'processing') return;
+
+    if (this.state === 'active_ptt' && this.pendingOutputMode === 'audio-file') {
+      // Pressing Win+Alt+Space while holding Win+Alt upgrades seamlessly to hands-free audio-file mode.
+      this.state = 'active_popo';
+      this.audioPathPopoStartedByPttDoubleTap = false;
+      this.lastAudioPathTapAt = 0;
+      this.audioPathShortTapStreak = 0;
+      this.deps.playSound('popoLock');
+      this.emitHudState({ message: 'Hands-free audio recording…', kind: 'info' });
+      return;
+    }
+
+    if (this.state === 'active_ptt') {
+      // Active normal dictation PTT -> stop immediately, skip ASR, save WAV & paste path.
+      this.pendingOutputMode = 'audio-file';
+      this.popoStartedByPttDoubleTap = false;
+      this.lastTapAt = 0;
+      this.shortTapStreak = 0;
+      this.abortActivePreflight();
+      await this.stopRecordingForProcessing({ skipPreflight: true });
+      return;
+    }
+
+    if (this.state === 'active_popo') {
+      if (this.pendingOutputMode === 'audio-file') {
+        const elapsed = Date.now() - (this.recordingStartedAt ?? Date.now());
+        if (this.audioPathPopoStartedByPttDoubleTap && elapsed < DICTATION_DEBOUNCE_MS) {
+          this.audioPathPopoStartedByPttDoubleTap = false;
+          return;
+        }
+        this.audioPathPopoStartedByPttDoubleTap = false;
+        this.lastAudioPathTapAt = 0;
+        this.audioPathShortTapStreak = 0;
+        await this.stopRecordingForProcessing({ skipPreflight: true });
+        return;
+      }
+
+      // Active normal dictation hands-free -> stop immediately, skip ASR, save WAV & paste path.
+      this.pendingOutputMode = 'audio-file';
+      this.popoStartedByPttDoubleTap = false;
+      this.lastTapAt = 0;
+      this.shortTapStreak = 0;
+      this.abortActivePreflight();
+      await this.stopRecordingForProcessing({ skipPreflight: true });
+      return;
+    }
+
+    if (
+      this.lastAudioPathPopoStoppedByPttAt > 0 &&
+      Date.now() - this.lastAudioPathPopoStoppedByPttAt < DICTATION_DEBOUNCE_MS
+    ) {
+      // Ignore the trailing Space of a Win+Alt+Space chord whose Win+Alt just stopped hands-free audio-file mode.
+      this.lastAudioPathPopoStoppedByPttAt = 0;
+      return;
+    }
+
+    this.lastAudioPathPopoStoppedByPttAt = 0;
+    this.audioPathPopoStartedByPttDoubleTap = false;
+    this.lastAudioPathTapAt = 0;
+    this.audioPathShortTapStreak = 0;
+    this.lastPopoStoppedByPttAt = 0;
+    this.popoStartedByPttDoubleTap = false;
+    this.lastTapAt = 0;
+    this.shortTapStreak = 0;
+    await this.startRecordingSession('active_popo', { outputMode: 'audio-file' });
+  }
+
   async handlePttOtherKey(): Promise<void> {
-    if (this.disposed || this.state !== 'active_ptt') return;
+    if (this.disposed || this.state !== 'active_ptt' || this.pendingOutputMode !== 'dictation') return;
 
     this.clearSessionTimers();
     this.abortActivePreflight();
@@ -973,6 +1227,11 @@ export class DictationStateMachine {
     this.shortTapStreak = 0;
     this.popoStartedByPttDoubleTap = false;
     this.lastPopoStoppedByPttAt = 0;
+    this.lastAudioPathTapAt = 0;
+    this.audioPathShortTapStreak = 0;
+    this.audioPathPopoStartedByPttDoubleTap = false;
+    this.lastAudioPathPopoStoppedByPttAt = 0;
+    this.pendingOutputMode = 'dictation';
     this.sessionId = null;
     this.recordingStartedAt = null;
     this.activeForegroundApp = null;
@@ -1011,6 +1270,11 @@ export class DictationStateMachine {
     this.shortTapStreak = 0;
     this.popoStartedByPttDoubleTap = false;
     this.lastPopoStoppedByPttAt = 0;
+    this.lastAudioPathTapAt = 0;
+    this.audioPathShortTapStreak = 0;
+    this.audioPathPopoStartedByPttDoubleTap = false;
+    this.lastAudioPathPopoStoppedByPttAt = 0;
+    this.pendingOutputMode = 'dictation';
     this.sessionId = null;
     this.recordingStartedAt = null;
     this.activeForegroundApp = null;
@@ -1032,6 +1296,7 @@ export class DictationStateMachine {
     }
 
     const activeSessionId = this.sessionId;
+    const outputMode = this.pendingOutputMode;
     this.clearSessionTimers();
     this.shortTapStreak = 0;
     this.lastTapAt = 0;
@@ -1040,11 +1305,118 @@ export class DictationStateMachine {
     void this.unmuteAudioSafely();
     if (this.disposed || this.sessionId !== activeSessionId) return;
 
+    if (outputMode === 'audio-file') {
+      this.markAudioFileSession(activeSessionId);
+      this.abortActivePreflight();
+      if (payload.error || payload.isSilent || payload.wavBuffer.length <= 44) {
+        const msg = payload.error?.trim() || 'No audio detected — nothing saved';
+        this.enterErrorState(msg);
+        return;
+      }
+
+      this.state = 'processing';
+      this.emitHudState();
+
+      const e2eStart = Date.now();
+      const settings = this.deps.getSettings();
+      const capturedApp =
+        this.activeForegroundApp ??
+        (this.foregroundAppPromise ? await this.foregroundAppPromise : null) ??
+        FALLBACK_APP;
+
+      if (this.disposed || this.sessionId !== activeSessionId) return;
+
+      if (!this.deps.recordingStore) {
+        this.enterErrorState('Recording storage unavailable');
+        return;
+      }
+
+      const saveSeq = ++this.recordingSaveSeq;
+      const saved = await this.deps.recordingStore.saveWav(payload.wavBuffer);
+      if (this.disposed || this.sessionId !== activeSessionId) return;
+      if (!saved) {
+        this.enterErrorState('Failed to save audio recording');
+        return;
+      }
+
+      this.recordLatestSavedPath(saveSeq, saved.filePath);
+
+      const pasteResult = await this.deps.platform.pasteText({
+        text: saved.filePath,
+        restoreClipboard: settings.restoreClipboardAfterPaste,
+        isTerminal: capturedApp.isTerminal,
+        terminalMode: settings.terminalPasteMode,
+        linuxPasteBackend: settings.linuxPasteBackend,
+      });
+
+      if (this.disposed || this.sessionId !== activeSessionId) return;
+
+      const e2eLatencyMs = Date.now() - e2eStart;
+      const historyEntry = this.deps.db.addHistory({
+        timestamp: new Date().toISOString(),
+        asrText: '',
+        formattedText: saved.filePath,
+        pastedText: saved.filePath,
+        appName: capturedApp.processName,
+        windowTitle: capturedApp.title,
+        durationSec: Math.max(0, payload.totalDurationMs / 1000),
+        speechDurationSec: Math.max(0, payload.speechDurationMs / 1000),
+        numWords: 0,
+        e2eLatencyMs,
+        language: settings.language,
+        micDevice: settings.microphoneDeviceId,
+        archived: false,
+        promptTokens: 0,
+        completionTokens: 0,
+        totalTokens: 0,
+        tokensEstimated: false,
+        mode: 'audio-file',
+        modelUsed: 'wav-recorder',
+      });
+      this.deps.onHistoryAdded(historyEntry);
+
+      this.pendingOutputMode = 'dictation';
+      this.sessionId = null;
+      this.recordingStartedAt = null;
+      this.activeForegroundApp = null;
+      this.state = this.computeIdleState();
+      this.deps.onDictationIdle?.();
+
+      if (!pasteResult.ok) {
+        await this.deps.platform.copyText(saved.filePath);
+        this.deps.playSound('alert');
+        const shortcut = settings.shortcuts.pasteLastAudioPath || 'Alt+Shift+W';
+        this.showTransientToast(
+          `Audio path copied — press ${shortcut} to paste`,
+          'warning',
+          3200
+        );
+        return;
+      }
+
+      this.deps.playSound('paste');
+      this.showTransientToast('Audio path pasted', 'info', 2400);
+      return;
+    }
+
     if (payload.error || payload.isSilent || (payload.wavBuffer.length === 0 && !payload.reusePreflightSeq)) {
       this.abortActivePreflight();
       const msg = payload.error?.trim() || 'No audio detected — check your microphone';
       this.enterErrorState(msg);
       return;
+    }
+
+    // Best-effort background save so "Paste Last Recording Path" also works after normal dictation.
+    if (this.deps.recordingStore && payload.wavBuffer.length > 44) {
+      const saveSeq = ++this.recordingSaveSeq;
+      void this.deps.recordingStore
+        .saveWav(payload.wavBuffer)
+        .then((saved) => {
+          if (saved && !this.disposed) {
+            this.recordLatestSavedPath(saveSeq, saved.filePath);
+          }
+        })
+        .catch(() => {});
     }
 
     this.state = 'processing';
@@ -1121,6 +1493,7 @@ export class DictationStateMachine {
 
     const textToPaste = trace.finalOutput;
     if (!textToPaste.trim()) {
+      this.pendingOutputMode = 'dictation';
       this.sessionId = null;
       this.recordingStartedAt = null;
       this.activeForegroundApp = null;
@@ -1204,6 +1577,7 @@ export class DictationStateMachine {
       }
     }
 
+    this.pendingOutputMode = 'dictation';
     this.sessionId = null;
     this.recordingStartedAt = null;
     this.activeForegroundApp = null;
@@ -1286,7 +1660,7 @@ export class DictationStateMachine {
 
   async handlePasteLast(): Promise<void> {
     if (this.disposed) return;
-    const latest = this.deps.db.getLatestHistory();
+    const latest = this.deps.db.getLatestHistory({ excludeModes: ['audio-file'] });
     if (!latest) {
       this.deps.playSound('alert');
       this.emitHudState({ message: 'No recent dictation to paste', kind: 'info' });
@@ -1317,9 +1691,47 @@ export class DictationStateMachine {
     });
   }
 
+  async handlePasteLastRecordingPath(): Promise<void> {
+    if (this.disposed) return;
+    const storedPath = this.deps.db.getLastRecordingPath();
+    const existingPath = this.deps.recordingStore
+      ? this.deps.recordingStore.resolveExisting(storedPath)
+      : storedPath;
+    if (!existingPath) {
+      this.deps.playSound('alert');
+      this.showTransientToast('No saved voice recording found', 'info', 2400);
+      return;
+    }
+
+    const settings = this.deps.getSettings();
+    const app = await this.deps.platform.getForegroundApp().catch(() => FALLBACK_APP);
+    const pasteResult = await this.deps.platform.pasteText({
+      text: existingPath,
+      restoreClipboard: settings.restoreClipboardAfterPaste,
+      isTerminal: app.isTerminal,
+      terminalMode: settings.terminalPasteMode,
+      linuxPasteBackend: settings.linuxPasteBackend,
+    });
+
+    if (pasteResult.ok) {
+      this.deps.playSound('paste');
+      this.showTransientToast('Audio path pasted', 'info', 2000);
+      return;
+    }
+
+    await this.deps.platform.copyText(existingPath);
+    this.deps.playSound('alert');
+    const shortcut = settings.shortcuts.pasteLastAudioPath || 'Alt+Shift+W';
+    this.showTransientToast(
+      `Audio path copied — press ${shortcut} to paste`,
+      'warning',
+      3000
+    );
+  }
+
   async handleCopyLast(): Promise<void> {
     if (this.disposed) return;
-    const latest = this.deps.db.getLatestHistory();
+    const latest = this.deps.db.getLatestHistory({ excludeModes: ['audio-file'] });
     if (!latest) {
       this.deps.playSound('alert');
       this.emitHudState({ message: 'No recent dictation to copy', kind: 'info' });
@@ -1412,8 +1824,32 @@ export class DictationStateMachine {
     }
   }
 
+  private markAudioFileSession(sessionId: string): void {
+    this.audioFileSessionIds.add(sessionId);
+    this.pendingCorpusBySession.delete(sessionId);
+    if (this.audioFileSessionIds.size > 32) {
+      const oldest = this.audioFileSessionIds.values().next().value;
+      if (oldest) this.audioFileSessionIds.delete(oldest);
+    }
+  }
+
+  private recordLatestSavedPath(seq: number, filePath: string): void {
+    if (seq < this.latestAppliedRecordingSeq) {
+      return;
+    }
+    this.latestAppliedRecordingSeq = seq;
+    this.deps.db.setLastRecordingPath(filePath);
+    this.deps.onLastRecordingSaved?.(filePath);
+  }
+
   attachCorpusClip(sessionId: string, opusBuffer: Buffer): void {
-    if (this.disposed || !sessionId || opusBuffer.length === 0 || !this.deps.corpusStore) {
+    if (
+      this.disposed ||
+      !sessionId ||
+      opusBuffer.length === 0 ||
+      !this.deps.corpusStore ||
+      this.audioFileSessionIds.has(sessionId)
+    ) {
       return;
     }
     const completedHistoryId = this.completedHistoryBySession.get(sessionId);
@@ -1460,6 +1896,10 @@ export class DictationStateMachine {
     this.clearLearnedNoticeTimer();
     this.activeLearnedNotice = null;
     this.activePasteWatch = null;
+    if (this.handsFreeEnterHookActive) {
+      this.handsFreeEnterHookActive = false;
+      this.deps.platform.setHandsFreeActive?.(false);
+    }
     void this.deps.platform.stopEditWatch?.(false, 'dispose').catch(() => {});
     this.sessionId = null;
     if (this.audioMutedByUs) {

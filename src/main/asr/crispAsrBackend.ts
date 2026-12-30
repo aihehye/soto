@@ -117,7 +117,9 @@ export function resolveCrispGpuCliArgs(chosen: GpuDeviceInfo | null): {
   const deviceIdx = m[2];
   return {
     cliArgs: ['--gpu-backend', backend, '-dev', deviceIdx, '-t', '2'],
-    useGpuEnv: true,
+    // Experimental CRISPASR_COHERE_V2_* kernel flags break Cohere v2 decoding on Vulkan v0.8.59 (empty output);
+    // keep them for CUDA only, while default Vulkan already runs at ~25x realtime.
+    useGpuEnv: backend !== 'vulkan',
   };
 }
 

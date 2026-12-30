@@ -41,6 +41,12 @@ export type PlatformEventHandlers = {
   onCancelPressed: () => void;
   onPasteLastPressed: () => void;
   onCopyLastPressed: () => void;
+  onAudioPathPttDown?: () => void;
+  onAudioPathPttUp?: () => void;
+  onAudioPathPttOtherKey?: (vkOrKey: string | number) => void;
+  onSaveAudioPathPressed?: () => void;
+  onPasteLastAudioPathPressed?: () => void;
+  onHandsFreeEnterPressed?: () => void;
   onFixInputPressed?: () => void;
   onShortcutCaptured: (shortcut: string) => void;
   onEditObserved?: (event: NativeEditObservedEvent) => void;
@@ -66,6 +72,7 @@ export interface PlatformBridge {
   start(handlers: PlatformEventHandlers, shortcuts: ShortcutsConfig): Promise<void>;
   stop(): Promise<void>;
   updateShortcuts(shortcuts: ShortcutsConfig): Promise<void>;
+  setHandsFreeActive?(active: boolean): void;
   startShortcutCapture(): Promise<void>;
   stopShortcutCapture(): Promise<void>;
   getForegroundApp(): Promise<ForegroundAppInfo>;

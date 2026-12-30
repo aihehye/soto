@@ -21,7 +21,7 @@ export interface MicCaptureResult {
 }
 
 export interface MicCaptureSession {
-  stop: () => Promise<MicCaptureResult>;
+  stop: (options?: { skipPreflight?: boolean }) => Promise<MicCaptureResult>;
   cancel: () => Promise<void>;
 }
 
@@ -886,6 +886,7 @@ export async function startMicCapture(options: {
   deviceId?: string;
   micProfile?: MicProfile;
   whisperMode?: boolean;
+  skipPreflight?: boolean;
   onLevels?: (bars: number[]) => void;
   onPreflightReady?: (snapshot: MicPreflightSnapshot) => void;
   onPreflightInvalidate?: () => void;
@@ -937,6 +938,7 @@ export async function startMicCapture(options: {
     }
 
     if (
+      !options.skipPreflight &&
       options.onPreflightReady &&
       activePreflightSeq === 0 &&
       lastActiveAudioAt > 0 &&
@@ -1011,13 +1013,13 @@ export async function startMicCapture(options: {
   };
 
   return {
-    stop: async () => {
+    stop: async (stopOptions?: { skipPreflight?: boolean }) => {
       const stopRequestedAt = performance.now();
       const durationMs = Math.max(0, Math.round(stopRequestedAt - startedAt));
 
       // Fast path: if end-of-speech speculative pre-flight is already active, wait just 16ms
       // (2 AudioWorklet quanta) to confirm zero late speech arrived at key-up, then reuse it.
-      if (activePreflightSeq !== 0 && lastPreflightSnapshot) {
+      if (!stopOptions?.skipPreflight && activePreflightSeq !== 0 && lastPreflightSnapshot) {
         await new Promise<void>((resolve) => setTimeout(resolve, TAIL_DRAIN_PREFLIGHT_CHECK_MS));
         if (activePreflightSeq !== 0 && lastPreflightSnapshot) {
           const snap = lastPreflightSnapshot;

@@ -3,7 +3,7 @@ set -eu
 
 CMD="${1:-}"
 if [ -z "$CMD" ]; then
-  echo "Usage: soto-ctl <ptt-start|ptt-stop|toggle|cancel|paste-last|copy-last|show-hub|toggle-hud|reload-theme|status>" >&2
+  echo "Usage: soto-ctl <ptt-start|ptt-stop|toggle|cancel|paste-last|copy-last|audio-path-ptt-down|audio-path-ptt-up|save-audio-path|paste-last-audio-path|show-hub|toggle-hud|reload-theme|status>" >&2
   exit 1
 fi
 

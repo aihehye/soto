@@ -12,9 +12,11 @@ export type HudActionType =
   | 'click-toggle'
   | 'cancel'
   | 'stop'
+  | 'stop-save-audio'
   | 'open-hub'
   | 'open-shortcuts'
   | 'paste-last'
+  | 'paste-last-audio-path'
   | 'set-dock'
   | 'toggle-hide'
   | 'set-mic'
@@ -62,6 +64,7 @@ export interface RecordCommandPayload {
   deviceId?: string;
   micProfile?: MicProfile;
   whisperMode?: boolean;
+  skipPreflight?: boolean;
 }
 
 export interface HudPlaySoundPayload {

@@ -144,6 +144,7 @@ export class LinuxBridge implements PlatformBridge {
   private pausedLinuxMedia = false;
   private restoreTimer: ReturnType<typeof setTimeout> | null = null;
   private registeredShortcuts = false;
+  private handsFreeEnterRegistered = false;
   private cachedAutoPasteBackend: Exclude<LinuxPasteBackend, 'auto'> | null | undefined = undefined;
 
   async start(handlers: PlatformEventHandlers, shortcuts: ShortcutsConfig): Promise<void> {
@@ -250,6 +251,18 @@ export class LinuxBridge implements PlatformBridge {
       case 'copy-last':
         handlers?.onCopyLastPressed();
         break;
+      case 'audio-path-ptt-down':
+        handlers?.onAudioPathPttDown?.();
+        break;
+      case 'audio-path-ptt-up':
+        handlers?.onAudioPathPttUp?.();
+        break;
+      case 'save-audio-path':
+        handlers?.onSaveAudioPathPressed?.();
+        break;
+      case 'paste-last-audio-path':
+        handlers?.onPasteLastAudioPathPressed?.();
+        break;
       case 'fix-input':
         handlers?.onFixInputPressed?.();
         break;
@@ -311,6 +324,14 @@ export class LinuxBridge implements PlatformBridge {
         handler: () => this.handlers?.onCopyLastPressed(),
       },
       {
+        raw: shortcuts.saveAudioPath,
+        handler: () => this.handlers?.onSaveAudioPathPressed?.(),
+      },
+      {
+        raw: shortcuts.pasteLastAudioPath,
+        handler: () => this.handlers?.onPasteLastAudioPathPressed?.(),
+      },
+      {
         raw: shortcuts.fixInputHotkey,
         handler: () => this.handlers?.onFixInputPressed?.(),
       },
@@ -336,10 +357,44 @@ export class LinuxBridge implements PlatformBridge {
   }
 
   private unregisterGlobalShortcuts(): void {
+    if (this.handsFreeEnterRegistered) {
+      this.handsFreeEnterRegistered = false;
+      try {
+        globalShortcut.unregister('Return');
+      } catch {
+        // Ignore Electron shortcut cleanup errors
+      }
+    }
     if (!this.registeredShortcuts) return;
     this.registeredShortcuts = false;
     try {
       globalShortcut.unregisterAll();
+    } catch {
+      // Ignore Electron shortcut cleanup errors
+    }
+  }
+
+  setHandsFreeActive(active: boolean): void {
+    if (active) {
+      if (this.handsFreeEnterRegistered) return;
+      try {
+        const ok = globalShortcut.register('Return', () => {
+          this.setHandsFreeActive(false);
+          this.handlers?.onHandsFreeEnterPressed?.();
+        });
+        if (ok) {
+          this.handsFreeEnterRegistered = true;
+        }
+      } catch {
+        // Wayland or desktop environment may reject globalShortcut.register
+      }
+      return;
+    }
+
+    if (!this.handsFreeEnterRegistered) return;
+    this.handsFreeEnterRegistered = false;
+    try {
+      globalShortcut.unregister('Return');
     } catch {
       // Ignore Electron shortcut cleanup errors
     }

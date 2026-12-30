@@ -31,6 +31,9 @@ const DEFAULT_LINUX_SHORTCUTS: ShortcutsConfig = {
   cancel: 'Esc',
   pasteLast: 'Alt+Shift+Z',
   copyLast: 'Alt+Shift+X',
+  audioPathPtt: 'Alt+Shift+P',
+  saveAudioPath: 'Alt+Shift+A',
+  pasteLastAudioPath: 'Alt+Shift+W',
   fixInputHotkey: 'Alt+F',
 };
 
@@ -223,18 +226,28 @@ export function generateOmarchyLuaBindings(shortcuts?: Partial<ShortcutsConfig>)
   const handsFree = parseShortcutForHypr(merged.handsFree, DEFAULT_LINUX_SHORTCUTS.handsFree);
   const pasteLast = parseShortcutForHypr(merged.pasteLast, DEFAULT_LINUX_SHORTCUTS.pasteLast);
   const copyLast = parseShortcutForHypr(merged.copyLast, DEFAULT_LINUX_SHORTCUTS.copyLast);
+  const audioPathPtt = parseShortcutForHypr(merged.audioPathPtt, DEFAULT_LINUX_SHORTCUTS.audioPathPtt);
+  const saveAudioPath = parseShortcutForHypr(merged.saveAudioPath, DEFAULT_LINUX_SHORTCUTS.saveAudioPath);
+  const pasteLastAudioPath = parseShortcutForHypr(merged.pasteLastAudioPath, DEFAULT_LINUX_SHORTCUTS.pasteLastAudioPath);
 
   const pttKey = formatHlBindKey(ptt);
+  const audioPathPttKey = formatHlBindKey(audioPathPtt);
 
   return [
     `-- Push-to-talk (hold ${pttKey} to dictate, release to paste)`,
     `hl.bind("${pttKey}", hl.dsp.exec_cmd("soto-ctl ptt-start"))`,
     `hl.bind("${pttKey}", hl.dsp.exec_cmd("soto-ctl ptt-stop"), { release = true })`,
     '',
+    `-- Push-to-talk audio file path (hold ${audioPathPttKey} to record WAV and paste path)`,
+    `hl.bind("${audioPathPttKey}", hl.dsp.exec_cmd("soto-ctl audio-path-ptt-down"))`,
+    `hl.bind("${audioPathPttKey}", hl.dsp.exec_cmd("soto-ctl audio-path-ptt-up"), { release = true })`,
+    '',
     '-- Hands-free toggle & clipboard shortcuts',
     `o.bind("${formatLuaCombo(handsFree)}", "Toggle dictation", "soto-ctl toggle")`,
     `o.bind("${formatLuaCombo(pasteLast)}", "Paste last dictation", "soto-ctl paste-last")`,
     `o.bind("${formatLuaCombo(copyLast)}", "Copy last dictation", "soto-ctl copy-last")`,
+    `o.bind("${formatLuaCombo(saveAudioPath)}", "Save recording path", "soto-ctl save-audio-path")`,
+    `o.bind("${formatLuaCombo(pasteLastAudioPath)}", "Paste last recording path", "soto-ctl paste-last-audio-path")`,
   ].join('\n');
 }
 
@@ -251,16 +264,24 @@ export function generateOmarchyConfBindings(shortcuts?: Partial<ShortcutsConfig>
   const handsFree = parseShortcutForHypr(merged.handsFree, DEFAULT_LINUX_SHORTCUTS.handsFree);
   const pasteLast = parseShortcutForHypr(merged.pasteLast, DEFAULT_LINUX_SHORTCUTS.pasteLast);
   const copyLast = parseShortcutForHypr(merged.copyLast, DEFAULT_LINUX_SHORTCUTS.copyLast);
+  const audioPathPtt = parseShortcutForHypr(merged.audioPathPtt, DEFAULT_LINUX_SHORTCUTS.audioPathPtt);
+  const saveAudioPath = parseShortcutForHypr(merged.saveAudioPath, DEFAULT_LINUX_SHORTCUTS.saveAudioPath);
+  const pasteLastAudioPath = parseShortcutForHypr(merged.pasteLastAudioPath, DEFAULT_LINUX_SHORTCUTS.pasteLastAudioPath);
 
   const pttPrefix = formatConfBindPrefix(ptt);
+  const audioPathPttPrefix = formatConfBindPrefix(audioPathPtt);
 
   return [
     '# Push-to-talk & hands-free dictation',
     `bind = ${pttPrefix}, exec, soto-ctl ptt-start`,
     `bindr = ${pttPrefix}, exec, soto-ctl ptt-stop`,
+    `bind = ${audioPathPttPrefix}, exec, soto-ctl audio-path-ptt-down`,
+    `bindr = ${audioPathPttPrefix}, exec, soto-ctl audio-path-ptt-up`,
     `bindd = ${formatConfBindPrefix(handsFree)}, Toggle dictation, exec, soto-ctl toggle`,
     `bindd = ${formatConfBindPrefix(pasteLast)}, Paste last dictation, exec, soto-ctl paste-last`,
     `bindd = ${formatConfBindPrefix(copyLast)}, Copy last dictation, exec, soto-ctl copy-last`,
+    `bindd = ${formatConfBindPrefix(saveAudioPath)}, Save recording path, exec, soto-ctl save-audio-path`,
+    `bindd = ${formatConfBindPrefix(pasteLastAudioPath)}, Paste last recording path, exec, soto-ctl paste-last-audio-path`,
   ].join('\n');
 }
 
